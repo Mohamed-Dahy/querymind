@@ -1,0 +1,80 @@
+# The web server of the production web image (6.2 / U7.6). One origin for the browser:
+#   /api/*      → the API (prefix removed), exactly like the Vite dev proxy (vite.config.ts), so
+#                 the refresh cookie's path /api/auth and "no CORS" (ADR 008) stay the same
+#   /assets/*   → the built JS/CSS/fonts: hashed names, so cached for a year
+#   /theme.js, /favicon.svg … → files from public/: no hash, so always revalidated
+#   anything else (/settings, /explore/tables/x …) → index.html: the app's router takes it
+#
+# This is a template: at start the image fills in ${API_UPSTREAM} (host:port of the API) from the
+# environment. Only variables that are set get replaced, so nginx's own $host etc. stay as they are.
+
+server {
+    listen 8080;  # unprivileged image: no root, so no port below 1024
+    server_name _;
+    root /usr/share/nginx/html;
+    server_tokens off;  # no nginx version in headers and error pages
+    charset utf-8;
+
+    # Compress text. Not text/event-stream: gzip buffers, and the agent's steps must arrive live.
+    gzip on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+    gzip_min_length 1024;
+
+    location ^~ /api/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        # The trailing slash replaces /api/ with /: /api/health → http://api:8000/health.
+        proxy_pass http://${API_UPSTREAM}/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # The caller's address for the API's per-IP limits (uvicorn --proxy-headers). Set, never
+        # appended: a client can't slip a fake address in front of the real one.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        # POST /ask/stream sends the agent's steps one by one (server-sent events): pass each
+        # through at once instead of collecting the reply first.
+        proxy_buffering off;
+        proxy_cache off;
+        # A question may run up to the web app's 120 s limit; nginx's default would cut it at 60.
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+        # The largest request body is a dictionary edit; questions are a few hundred bytes.
+        client_max_body_size 1m;
+    }
+
+    location ^~ /assets/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        # Vite puts a content hash in each name (index-B3x9.js): a new build = new names, so a
+        # browser can keep these forever without asking again.
+        # No `always`: only a 200/304 is cached. A 404 kept for a year would break a chunk that
+        # appears a moment later (two versions running side by side during a deploy).
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        # A missing chunk is a 404, never index.html: an old tab asking for a chunk of the
+        # previous build then fails clearly instead of getting HTML as JavaScript.
+        try_files $uri =404;
+    }
+
+    # Other static files (public/: theme.js, favicon.svg): no hash in the name, so the browser
+    # checks for a new copy each time (a cheap 304 when unchanged). Missing = 404.
+    location ~* \.(?:js|css|svg|png|ico|woff2?|json|txt|map|webmanifest)$ {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+        try_files $uri =404;
+    }
+
+    # Page routes: the file if there is one, else the app (react-router shows the page or its 404).
+    # no-cache: a deploy is seen at the next load, since index.html names the new hashed files.
+    location / {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+        try_files $uri /index.html;
+    }
+
+    # For the container's health check: nginx itself is up (says nothing about the API).
+    location = /healthz {
+        include /etc/nginx/snippets/security-headers.conf;
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+}

@@ -208,6 +208,23 @@ describe('another workspace (U7.1d)', () => {
     expect(getSession()?.user.workspace).toEqual(ELSEWHERE)
   })
 
+  it('a request sent before the page-load check finished goes again once logged in', async () => {
+    // Seen on the production build (6.2): the history rail asked before the refresh came back,
+    // got a 401, and showed "History couldn't be loaded" until the next page load.
+    resetAuth()
+    const seen = recordAuth('/api/conversations', () =>
+      seen.at(-1) === 'Bearer renewed'
+        ? HttpResponse.json({ conversations: [] })
+        : HttpResponse.json({ error: 'not_authenticated', message: 'x' }, { status: 401 }),
+    )
+    server.use(http.post(AUTH_URL.refresh, () => HttpResponse.json(tokens('renewed'))))
+
+    const response = await authFetch(new Request(`${ORIGIN}/api/conversations`))
+
+    expect(response.status).toBe(200)
+    expect(seen).toEqual([null, 'Bearer renewed'])
+  })
+
   it('/auth/me and the other token routes refresh on a 401, like any route', async () => {
     let refreshes = 0
     const seen = recordAuth(AUTH_URL.me, () =>

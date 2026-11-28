@@ -10,20 +10,9 @@
     <title>QueryMind</title>
     <!-- The Signal Lab mark (U8.8). Before it, every page load asked for /favicon.ico and got a 404. -->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <script>
-      // Set the theme before the first paint, so a light-mode visitor never sees a dark flash.
-      // Same rules as src/lib/theme.ts (readThemeChoice + resolveTheme); keep the two in sync.
-      ;(function () {
-        var choice = 'system'
-        try {
-          choice = localStorage.getItem('querymind-theme') || 'system'
-        } catch (e) {}
-        var light =
-          choice === 'light' ||
-          (choice !== 'dark' && window.matchMedia('(prefers-color-scheme: light)').matches)
-        document.documentElement.dataset.theme = light ? 'light' : 'dark'
-      })()
-    </script>
+    <!-- The theme before the first paint (public/theme.js): a file, so the production CSP can
+         forbid inline scripts (6.2). No defer/async: it must run before the body is drawn. -->
+    <script src="/theme.js"></script>
     <style>
       /* Until the app's own CSS arrives with its code: the theme's page colours (tokens.css --bg and
          --fg; keep in sync), so the first paint is never a white flash, and a line saying why it's empty. */

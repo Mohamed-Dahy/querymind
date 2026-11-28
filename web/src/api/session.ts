@@ -197,7 +197,10 @@ export async function authFetch(request: Request): Promise<Response> {
   if (renewed === null) return response // logged out now: the caller shows its 401
   // The refresh landed in another workspace (removed from this one): never replay the request
   // there. A question meant for one workspace must not run, and be saved, in another.
-  if (renewed.user.workspace.id !== workspace) return response
+  // Sent before any session (the page-load check still running, 6.2): it was meant for no
+  // workspace in particular, so it goes again with the new token. Only reads get sent then: the
+  // pages that write wait behind RequireLogin.
+  if (workspace !== undefined && renewed.user.workspace.id !== workspace) return response
   return globalThis.fetch(withToken(request, body))
 }
 

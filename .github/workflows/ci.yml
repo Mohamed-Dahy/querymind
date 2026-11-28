@@ -1,7 +1,9 @@
 # CI: runs on every push and pull request.
 #   checks       -> ruff (lint + format), mypy, unit tests (no database, no real LLM)
 #   integration  -> real Postgres + pgvector, seeded, then the read-only role tests
-#   web          -> the React UI: lint, types, tests, build, bundle budget, browser smoke, OpenAPI drift check
+#   web          -> the React UI: lint, types, tests, build, bundle budget, OpenAPI drift check
+#   e2e          -> browser smoke + accessibility, in 2 parallel shards
+#   images       -> the production Docker images build, and the stack answers through nginx (6.2)
 name: CI
 
 on:
@@ -200,3 +202,40 @@ jobs:
           name: playwright-report-${{ matrix.shard }}
           path: web/playwright-report/
           retention-days: 7
+
+  # The production images (6.2): both build, and the whole stack starts and answers through nginx.
+  # A packaging mistake (a file missing from the image, a bad nginx rule, a header that vanished)
+  # fails here, on the push that caused it, instead of on AWS. Nothing is pushed anywhere (ECR: 6.4).
+  images:
+    name: Production images (build + stack smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      # A throwaway .env: .env.example's values, plus the two secrets the API refuses to start
+      # without, made fresh for this run. The LLM key stays a placeholder: no question is asked.
+      - name: Make a throwaway .env
+        run: |
+          cp .env.example .env
+          sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
+          key=$(python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())")
+          sed -i "s|^SECRETS_KEY=.*|SECRETS_KEY=$key|" .env
+
+      - name: Build both images
+        run: docker compose -f docker-compose.prod.yml build
+
+      # setup seeds the demo data (and skips the schema index: no real Google key here).
+      - name: Start the stack and wait until it is healthy
+        run: docker compose -f docker-compose.prod.yml up -d --wait
+
+      - name: Smoke test through nginx (routes, headers, caching, a sign-up)
+        run: bash scripts/prod_smoke.sh
+
+      - name: Show the containers' logs (failed runs only)
+        if: failure()
+        run: docker compose -f docker-compose.prod.yml logs --no-color
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f docker-compose.prod.yml down -v

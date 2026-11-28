@@ -2,7 +2,8 @@
   "permissions": {
     "allow": [
       "mcp__claude-in-chrome__tabs_context_mcp",
-      "ClaudeInChromeDomain(localhost:5173)"
+      "ClaudeInChromeDomain(localhost:5173)",
+      "ClaudeInChromeDomain(localhost:8080)"
     ]
   }
 }
