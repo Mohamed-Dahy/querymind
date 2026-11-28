@@ -103,6 +103,36 @@ describe('Composer', () => {
   })
 })
 
+describe('Composer variants', () => {
+  for (const variant of ['dock', 'console'] as const) {
+    it(`${variant}: Tab goes from the box to Ask, and the hint describes the box`, async () => {
+      const user = userEvent.setup()
+      render(<Composer onSubmit={() => {}} variant={variant} />)
+      const box = screen.getByRole('textbox', { name: 'Your question' })
+
+      // The dock places these on a grid with CSS only: the page order (and so Tab) is unchanged.
+      box.focus()
+      await user.tab()
+      expect(screen.getByRole('button', { name: 'Ask' })).toHaveFocus()
+      // On a phone the dock shows the hint to screen readers only, so it must stay in the page.
+      expect(box).toHaveAccessibleDescription(/to send · .*for a new line/)
+    })
+  }
+
+  it('switching variant keeps the same box, with its text and focus', async () => {
+    const user = userEvent.setup()
+    const view = render(<Composer onSubmit={() => {}} variant="console" />)
+    const box = screen.getByRole('textbox', { name: 'Your question' })
+    await user.type(box, 'half a question')
+
+    view.rerender(<Composer onSubmit={() => {}} variant="dock" />)
+
+    expect(screen.getByRole('textbox', { name: 'Your question' })).toBe(box)
+    expect(box).toHaveValue('half a question')
+    expect(box).toHaveFocus()
+  })
+})
+
 describe('EmptyCanvas', () => {
   it('shows each group with its questions, and a click asks one', async () => {
     const onAsk = vi.fn<(question: string) => void>()
@@ -116,6 +146,22 @@ describe('EmptyCanvas', () => {
     await user.click(screen.getByRole('button', { name: 'How many key accounts do we have?' }))
 
     expect(onAsk).toHaveBeenCalledExactlyOnceWith('How many key accounts do we have?')
+  })
+
+  it('numbers the questions straight through the groups, without the number in their names', () => {
+    render(<EmptyCanvas onAsk={() => {}} />)
+
+    const buttons = screen.getAllByRole('button')
+    const questions = EXAMPLE_GROUPS.flatMap((group) => group.questions)
+    // Named by the question alone (the tests and screen readers find them that way)…
+    expect(buttons.map((button) => button.textContent?.slice(2))).toEqual(questions)
+    for (const [index, question] of questions.entries()) {
+      expect(screen.getByRole('button', { name: question })).toBe(buttons[index])
+    }
+    // …while the number shows in front: 01 to 11, the second group going on from the first.
+    expect(buttons.map((button) => button.textContent?.slice(0, 2))).toEqual(
+      questions.map((_, index) => String(index + 1).padStart(2, '0')),
+    )
   })
 
   it('does not ask while busy', async () => {

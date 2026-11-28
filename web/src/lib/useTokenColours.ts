@@ -3,13 +3,16 @@ import { useMemo } from 'react'
 import { useTheme } from './theme'
 
 // Our tokens for the series, in order (src/styles/tokens.css): never a colour picked by hand.
-const SERIES_TOKENS = ['--signal', '--info', '--warn'] as const
+// --warn is not a series any more: it means "warning" (Signal Lab, ADR 026).
+const SERIES_TOKENS = ['--signal', '--info', '--data-3', '--data-4'] as const
 
 export type Colours = {
   series: string[]
   text: string
   muted: string
   grid: string
+  /** Decorative hairlines (--border): chart grid lines that shouldn't compete with the data. */
+  hairline: string
   surface: string
 }
 
@@ -29,6 +32,7 @@ export function useTokenColours(): Colours {
       text: read('--fg', 'currentColor'),
       muted: read('--fg-muted', 'currentColor'),
       grid: read('--input', 'currentColor'),
+      hairline: read('--border', 'currentColor'),
       surface: read('--surface', 'Canvas'),
     }
   }, [theme])

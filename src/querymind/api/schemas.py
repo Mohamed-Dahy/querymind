@@ -25,6 +25,7 @@ from querymind.agent.schemas import (
     LLMUsage,
     ShownSchema,
 )
+from querymind.api.ratelimit import LimitName
 from querymind.store.conversations import ConversationSummary, SavedQuestion, TableQuestion
 
 
@@ -86,6 +87,11 @@ class AskResponse(BaseModel):
         default=[],
         description="Positions in `columns` holding personal data, masked for you (shown as ***)",
     )
+    row_scope: list[str] | None = Field(
+        default=None,
+        description="The row tags these rows were limited to (your row scope, where the database's "
+        "row security applied); null = not limited",
+    )
     warnings: list[ResultWarning] = Field(
         default=[], description="Signs the result may be wrong (empty, duplicated rows...)"
     )
@@ -132,6 +138,7 @@ class AskResponse(BaseModel):
             row_count=result.result.row_count,
             truncated=result.result.truncated,
             masked_columns=result.result.masked_columns,
+            row_scope=result.result.row_scope,
             # Only code + message: a warning's `detail` is a hint written for the LLM.
             warnings=[ResultWarning(code=w.code, message=w.message) for w in result.warnings],
             confidence=result.confidence.level,
@@ -219,6 +226,11 @@ class ErrorResponse(BaseModel):
         default=None,
         description="Seconds to wait before retrying (llm_rate_limited, if the provider said)",
         examples=[18],
+    )
+    limit: LimitName | None = Field(
+        default=None,
+        description="Which of QueryMind's limits was reached (rate_limited only)",
+        examples=["questions_minute"],
     )
 
 
@@ -332,6 +344,11 @@ class RerunResponse(BaseModel):
     masked_columns: list[int] = Field(
         default=[],
         description="Positions in `columns` holding personal data, masked for you (shown as ***)",
+    )
+    row_scope: list[str] | None = Field(
+        default=None,
+        description="The row tags these rows were limited to (your row scope, where the database's "
+        "row security applied); null = not limited",
     )
     ran_at: datetime = Field(description="When these rows were read")
 

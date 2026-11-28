@@ -17,7 +17,9 @@ import type { LoginRequest, SignupRequest } from '@/api/auth'
 import type { AskReply, AskRequest } from '@/api/client'
 import type { TokenResponse } from '@/api/session'
 import type { ConversationUpdate } from '@/api/conversations'
+import type { Catalog } from '@/api/explorer'
 import type { MemberInfo, Role } from '@/api/members'
+import type { RestrictedRole } from '@/api/permissions'
 import type { DictionaryEdit } from '@/api/onboarding'
 import type { SaveConnectionRequest, SaveLLMKeyRequest } from '@/api/settings'
 import type { StreamEvent, TraceEvent } from '@/api/stream'
@@ -46,6 +48,9 @@ import {
   type MockError,
   type MockErrorCode,
 } from './fixtures'
+import { mockAuditPage } from './audit'
+import { isLimitName, LIMIT_PREFIX, limitError } from './limits'
+import { CONTACTS, contactsAnswer } from './masking'
 import {
   editMockDictionary,
   forgetMockOnboarding,
@@ -61,7 +66,9 @@ import {
   MEMBER_MESSAGES,
   removeMockMember,
   setMockRole,
+  setMockRowScope,
 } from './members'
+import { mockAllowed, mockTableAccess, setMockTableAccess, withMockScope } from './permissions'
 import {
   currentMockUser,
   mockLoggedOut,
@@ -108,6 +115,8 @@ export const AUTH_URL = {
 export const WRONG_PASSWORD = 'wrong password'
 /** Sign up with this email to see "That email already has an account." */
 export const TAKEN_EMAIL = 'taken@example.com'
+/** Log in or sign up with this email to see the logins' or the sign-ups' limit (U7.5). */
+export const TOO_MANY_TRIES_EMAIL = 'too-many@example.com'
 
 function tokens(email: string): TokenResponse {
   return {
@@ -123,6 +132,8 @@ const EVENT_DELAY_MS = import.meta.env.MODE === 'mock' ? 60 : 0
 
 /** The API's error body with its real status, e.g. apiError('db_unavailable') → 503. */
 export function apiError(code: MockErrorCode) {
+  // The questions' limit per minute, as the real API names it (U7.5).
+  if (code === 'rate_limited') return limitError('questions_minute')
   const { status, message, retry_after_seconds: wait }: MockError = errors[code]
   if (wait === undefined) return HttpResponse.json({ error: code, message }, { status })
   return HttpResponse.json(
@@ -176,11 +187,13 @@ function recordedFor(request: AskRequest): { reply: AskReply; events: TraceEvent
   if (PER_MONTH.test(question)) return fitted(monthly, monthlyStream)
   if (NEEDS_REPAIR.test(question)) return fitted(repair, repairStream)
   if (ONE_NUMBER.test(question)) return fitted(single, singleStream)
+  if (CONTACTS.test(question)) return fitted(contactsAnswer(), answerStream)
   return fitted(answer, answerStream)
 }
 
+/** The reply as the real API would send it to this user (U7.2: limited rows say which). */
 export function replyFor(request: AskRequest): AskReply {
-  return recordedFor(request).reply
+  return withMockScope(recordedFor(request).reply)
 }
 
 /**
@@ -203,7 +216,8 @@ export function streamOf(events: readonly StreamEvent[], { stuck = false } = {})
 
 /** The whole recorded stream for a question: its events, then the reply. */
 export function replyStream(request: AskRequest) {
-  const { reply, events } = recordedFor(request)
+  const { reply: recorded, events } = recordedFor(request)
+  const reply = withMockScope(recorded)
   recordTurn(reply, events, request.connection_id ?? null) // the real API saves before the final event, too
   return streamOf([...events, { type: 'final', reply }])
 }
@@ -249,12 +263,14 @@ export const handlers = [
   ),
   http.post(AUTH_URL.login, async ({ request }) => {
     const body = (await request.json()) as LoginRequest
+    if (body.email === TOO_MANY_TRIES_EMAIL) return limitError('logins')
     if (body.password === WRONG_PASSWORD) return apiError('invalid_login')
     setMockLoggedOut(false)
     return HttpResponse.json(tokens(body.email))
   }),
   http.post(AUTH_URL.signup, async ({ request }) => {
     const body = (await request.json()) as SignupRequest
+    if (body.email === TOO_MANY_TRIES_EMAIL) return limitError('signups')
     if (body.email === TAKEN_EMAIL) return apiError('email_taken')
     setMockLoggedOut(false)
     return HttpResponse.json(tokens(body.email), { status: 201 })
@@ -304,7 +320,11 @@ export const handlers = [
     }
     if (BROKEN_STREAM.test(body.question)) return HttpResponse.error()
     if (STUCK_STREAM.test(body.question)) return streamOf(answerStream.slice(0, 5), { stuck: true })
+    // A limit refuses before the stream starts: a plain 429, as the real API sends.
+    const limit = LIMIT_PREFIX.exec(body.question)?.[1]?.toLowerCase()
+    if (isLimitName(limit)) return limitError(limit)
     const code = ERROR_PREFIX.exec(body.question)?.[1]?.toLowerCase()
+    if (code === 'rate_limited') return limitError('questions_minute')
     if (code && code in errors) return errorStream(code as MockErrorCode)
     return replyStream(body)
   }),
@@ -312,6 +332,8 @@ export const handlers = [
     const body = (await request.json()) as AskRequest
     const refused = ownDatabaseRefusal(body)
     if (refused) return apiError(refused)
+    const limit = LIMIT_PREFIX.exec(body.question)?.[1]?.toLowerCase()
+    if (isLimitName(limit)) return limitError(limit)
     const code = ERROR_PREFIX.exec(body.question)?.[1]?.toLowerCase()
     if (code && code in errors) return apiError(code as MockErrorCode)
     const reply = replyFor(body)
@@ -343,13 +365,16 @@ export const handlers = [
   // A saved database's (U7.1b): `?connection_id=`; one the workspace doesn't have is a 404.
   http.get('/api/catalog', ({ request }) => {
     const database = new URL(request.url).searchParams.get('connection_id')
-    if (database === null) return HttpResponse.json(catalog)
+    if (database === null) return HttpResponse.json(onlyAllowed(catalog, null))
     const connection = findMockConnection(database)
     if (!connection) return apiError('connection_not_found')
     // Onboarded: its tables belong to the business its dictionary makes (U7.1c).
     const dictionary = mockDictionary(database)
     return HttpResponse.json(
-      savedDatabaseCatalog(dictionary && { name: connection.name, tables: dictionary.tables }),
+      onlyAllowed(
+        savedDatabaseCatalog(dictionary && { name: connection.name, tables: dictionary.tables }),
+        database,
+      ),
     )
   }),
   http.get('/api/semantic', ({ request }) => {
@@ -377,22 +402,19 @@ export const handlers = [
     removeSavedQuestion(String(params['id']))
     return new HttpResponse(null, { status: 204 })
   }),
+  // The audit log (U7.4): admins only, filtered and paged like the real store.
+  http.get('/api/admin/audit', ({ request }) =>
+    currentMockUser().role === 'admin'
+      ? HttpResponse.json(mockAuditPage(new URL(request.url).searchParams))
+      : apiError('forbidden'),
+  ),
   // Settings: the workspace's LLM key (U7.1b). Admins change it; every member may read it.
   http.get('/api/llm/providers', () => HttpResponse.json(providers)),
   http.get(LLM_KEY_URL, () => HttpResponse.json(loadMockKey())),
   http.put(LLM_KEY_URL, async ({ request }) => {
     if (currentMockUser().role !== 'admin') return apiError('forbidden')
     const body = (await request.json()) as SaveLLMKeyRequest
-    if (body.api_key === TOO_MANY_TRIES_KEY) {
-      return HttpResponse.json(
-        {
-          error: 'rate_limited',
-          message: 'Too many keys tried in a short time. Please wait before trying another.',
-          retry_after_seconds: 30,
-        },
-        { status: 429, headers: { 'Retry-After': '30' } },
-      )
-    }
+    if (body.api_key === TOO_MANY_TRIES_KEY) return limitError('key_checks')
     if (body.api_key === INVALID_KEY) {
       return HttpResponse.json(
         { error: 'llm_key_invalid', message: refusedMessage(body.provider) },
@@ -438,6 +460,47 @@ export const handlers = [
     return deleteMockConnection(String(params['id']))
       ? new HttpResponse(null, { status: 204 })
       : apiError('connection_not_found')
+  }),
+  // Permissions (U7.2): mocks/permissions.ts. Admins only, as the real API.
+  http.get('/api/table-access', ({ request }) => {
+    if (currentMockUser().role !== 'admin') return apiError('forbidden')
+    const database = new URL(request.url).searchParams.get('connection_id')
+    if (database !== null && !isMockConnection(database)) return apiError('connection_not_found')
+    return HttpResponse.json(mockTableAccess(database))
+  }),
+  http.put('/api/table-access', async ({ request }) => {
+    if (currentMockUser().role !== 'admin') return apiError('forbidden')
+    const body = (await request.json()) as {
+      connection_id?: string | null
+      role: RestrictedRole
+      tables: string[] | null
+    }
+    const database = body.connection_id ?? null
+    if (database !== null && !isMockConnection(database)) return apiError('connection_not_found')
+    const result = setMockTableAccess(database, body.role, body.tables)
+    return 'refused' in result
+      ? HttpResponse.json(
+          { error: 'table_access_invalid', message: result.refused },
+          { status: 422 },
+        )
+      : HttpResponse.json(result)
+  }),
+  http.put(`${MEMBERS_URL}/:id/row-scope`, async ({ params, request }) => {
+    if (currentMockUser().role !== 'admin') return apiError('forbidden')
+    const { row_scope: scope } = (await request.json()) as { row_scope: string[] | null }
+    const result = setMockRowScope(String(params['id']), scope)
+    if (result === 'member_not_found') return memberRefusal(result)
+    if ('refused' in result) {
+      return HttpResponse.json(
+        { error: 'row_scope_invalid', message: result.refused },
+        { status: 422 },
+      )
+    }
+    return HttpResponse.json({
+      user_id: result.user_id,
+      role: result.role,
+      row_scope: result.row_scope,
+    })
   }),
   // Onboarding and the dictionary review (U7.1c): mocks/onboarding.ts.
   http.post(`${CONNECTIONS_URL}/:id/onboard`, ({ params }) => {
@@ -494,15 +557,18 @@ const MEMBER_STATUS = {
   rate_limited: 429,
 } as const
 
+/** The catalog as this user's role may see it (U7.2): only the tables its rule allows. */
+function onlyAllowed(full: Catalog, database: string | null): Catalog {
+  const allowed = mockAllowed(database, currentMockUser().role)
+  return allowed === null
+    ? full
+    : { tables: full.tables.filter(({ name }) => allowed.includes(name)) }
+}
+
 /** A members refusal with the real API's status and words (mocks/members.ts). */
 function memberRefusal(code: keyof typeof MEMBER_STATUS) {
   const status = MEMBER_STATUS[code]
-  if (code === 'rate_limited') {
-    return HttpResponse.json(
-      { error: code, message: MEMBER_MESSAGES[code], retry_after_seconds: 30 },
-      { status, headers: { 'Retry-After': '30' } },
-    )
-  }
+  if (code === 'rate_limited') return limitError('member_adds')
   return HttpResponse.json({ error: code, message: MEMBER_MESSAGES[code] }, { status })
 }
 
@@ -513,16 +579,7 @@ function memberResult(result: MemberInfo | keyof typeof MEMBER_STATUS, status = 
 /** The refusal a real check would give for what was typed (mocks/settings.ts), or none. */
 function connectionRefusal(body: SaveConnectionRequest) {
   const t = CONNECTION_TRIGGERS
-  if (body.host === t.tooManyTriesHost) {
-    return HttpResponse.json(
-      {
-        error: 'rate_limited',
-        message: 'Too many database checks in a short time. Please wait before trying again.',
-        retry_after_seconds: 30,
-      },
-      { status: 429, headers: { 'Retry-After': '30' } },
-    )
-  }
+  if (body.host === t.tooManyTriesHost) return limitError('connection_checks')
   if (body.host === t.unsafeHost) return apiError('connection_unsafe')
   if (body.host === t.unreachableHost) return apiError('connection_unreachable')
   if (body.host === t.selfSignedHost) return apiError('connection_tls_failed')
@@ -537,6 +594,10 @@ function connectionRefusal(body: SaveConnectionRequest) {
  * (`llm_key_required`). POST /ask answers with that HTTP error; the stream sends it as an event.
  */
 function ownDatabaseRefusal(body: AskRequest): MockErrorCode | null {
+  // U7.2: a role left no table of this database (an admin never is).
+  if (mockAllowed(body.connection_id ?? null, currentMockUser().role)?.length === 0) {
+    return 'no_tables_permitted'
+  }
   const database = body.connection_id
   if (database === null || database === undefined) return null
   if (!isMockConnection(database)) return 'connection_not_found'

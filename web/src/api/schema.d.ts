@@ -892,6 +892,11 @@ export interface components {
             question: string;
             /** Row Count */
             row_count: number;
+            /**
+             * Row Scope
+             * @description The row tags these rows were limited to (your row scope, where the database's row security applied); null = not limited
+             */
+            row_scope?: string[] | null;
             /** Rows */
             rows: components["schemas"]["JsonValue"][][];
             /** @description Which tables the LLM was shown */
@@ -1348,6 +1353,12 @@ export interface components {
              * @example unsafe_sql
              */
             error: string;
+            /**
+             * Limit
+             * @description Which of QueryMind's limits was reached (rate_limited only)
+             * @example questions_minute
+             */
+            limit?: ("questions_minute" | "questions_day" | "questions_everyone" | "reruns" | "logins" | "signups" | "key_checks" | "connection_checks" | "member_adds") | null;
             /**
              * Message
              * @example Only SELECT queries are allowed.
@@ -2024,6 +2035,11 @@ export interface components {
             ran_at: string;
             /** Row Count */
             row_count: number;
+            /**
+             * Row Scope
+             * @description The row tags these rows were limited to (your row scope, where the database's row security applied); null = not limited
+             */
+            row_scope?: string[] | null;
             /** Rows */
             rows: components["schemas"]["JsonValue"][][];
             /**

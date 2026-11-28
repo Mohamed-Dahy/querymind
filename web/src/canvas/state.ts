@@ -6,7 +6,7 @@
  * (CanvasProvider.tsx) does the side effects: it calls the API, then dispatches what happened.
  * U2's streaming events will become more actions on the same cells.
  */
-import type { AskReply } from '@/api/client'
+import type { AskReply, LimitName } from '@/api/client'
 import type { ConversationDetail, RerunResult } from '@/api/conversations'
 import type { DatabaseId } from '@/api/explorer'
 import type { TraceEvent } from '@/api/stream'
@@ -21,6 +21,8 @@ export type CellError = {
   status?: number
   /** A rate limit's wait, as the API said it. */
   retryAfterSeconds?: number
+  /** Which limit (U7.5): its own title. */
+  limit?: LimitName
   /** When that wait ends (a timestamp, not a counter: leaving the page doesn't restart it). */
   retryAt?: number
 }
@@ -117,12 +119,14 @@ export function conversationReducer(state: Conversation, action: ConversationAct
           row_count,
           truncated,
           masked_columns,
+          row_scope,
           ran_at: freshAt,
         } = action.result
         return {
           ...cell,
-          // masked_columns too (5.4): the fresh rows say which of their columns are masked.
-          reply: { ...cell.reply, columns, rows, row_count, truncated, masked_columns },
+          // masked_columns too (5.4): the fresh rows say which of their columns are masked; and
+          // row_scope (U7.2): today's rows are limited by today's scope.
+          reply: { ...cell.reply, columns, rows, row_count, truncated, masked_columns, row_scope },
           saved: { ...cell.saved, freshAt },
         }
       })

@@ -8,13 +8,16 @@ import { AppShell } from '@/layout/AppShell'
 import { CanvasPage } from '@/pages/CanvasPage'
 import {
   LazyAblationsPage,
+  LazyAuditSettings,
   LazyEvalsPage,
   LazyExplorePage,
   LazyDatabasesSettings,
   LazyDictionaryReview,
   LazyMembersSettings,
+  LazyPermissionsSettings,
   LazyGlossaryPage,
   LazyKeySettings,
+  LazyLandingPage,
   LazyModelsPage,
   LazyQuestionPage,
   LazyQuestionsPage,
@@ -46,9 +49,11 @@ const styleguideRoutes: RouteObject[] = Styleguide
 /**
  * Every screen has a URL, so it can be bookmarked, shared, and reached with the back button.
  * Logins (U7.1): the canvas and the explorer need one (RequireLogin); the evals lab is public on
- * purpose (our own eval data, the portfolio page); /login and /signup are outside the shell.
+ * purpose (our own eval data, the portfolio page); /welcome, /login and /signup are outside the shell.
  */
 export const routes: RouteObject[] = [
+  // The public front page (U8.4, ADR 026), outside the shell like the login page.
+  { path: '/welcome', element: <LazyLandingPage /> },
   { path: '/login', element: <AuthPage mode="login" /> },
   { path: '/signup', element: <AuthPage mode="signup" /> },
   {
@@ -150,6 +155,16 @@ export const routes: RouteObject[] = [
             path: 'members',
             element: <LazyMembersSettings />,
             handle: { title: 'Members · Settings' } satisfies RouteHandle,
+          },
+          {
+            path: 'permissions',
+            element: <LazyPermissionsSettings />,
+            handle: { title: 'Permissions · Settings' } satisfies RouteHandle,
+          },
+          {
+            path: 'audit',
+            element: <LazyAuditSettings />,
+            handle: { title: 'Audit log · Settings' } satisfies RouteHandle,
           },
           // A database's descriptions, to review (U7.1c): under the Databases tab, which stays lit.
           {

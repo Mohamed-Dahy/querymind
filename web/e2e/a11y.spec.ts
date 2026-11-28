@@ -2,7 +2,7 @@ import { AxeBuilder } from '@axe-core/playwright'
 import type { Locator, Page } from '@playwright/test'
 
 import { expect, test } from './fixtures.ts'
-import { apiStatusLoaded, ROUTES, THEMES, useTheme } from './helpers.ts'
+import { apiStatusLoaded, motionSettled, NO_SHELL, ROUTES, THEMES, useTheme } from './helpers.ts'
 
 // U6.4: the accessibility checks that belong to the whole app, not to one page. axe itself runs
 // after every test (fixtures.ts); these cover what axe cannot see: the keyboard, focus, motion and
@@ -140,7 +140,7 @@ for (const { path, heading } of ROUTES) {
     test.slow() // a long page has 100+ stops
     await page.goto(path)
     await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible()
-    if (path !== '/styleguide') await apiStatusLoaded(page)
+    if (!NO_SHELL.has(path)) await apiStatusLoaded(page)
 
     // Tab until focus leaves the page after its last stop (the browser then reports <body>).
     let stops = 0
@@ -266,7 +266,20 @@ for (const { label, viewport } of ZOOMS) {
 // element overlaps (the explorer graph's nodes), text partly hidden by its scroll box (the long
 // table list), and SVG text (chart axes). Their text uses only colour tokens, and
 // src/styles/contrast.test.ts checks every token pair. Any other reason fails the test.
-const CANT_MEASURE = new Set(['bgOverlap', 'elmPartiallyObscured', 'imgNode'])
+//
+// Two more (2026-11-24), each with its own limit:
+// - elmPartiallyObscuring: the canvas's docked bar (U9.4) sits over the page that scrolls under
+//   it, as a docked bar must; its own text is on its solid --bg.
+// - shortTextContent, on SVG text only: a one-character chart tick ("0", "4") is the same SVG
+//   text as above, but axe files it under this code instead (it measured a ratio of 0: nothing).
+const CANT_MEASURE = new Set([
+  'bgOverlap',
+  'elmPartiallyObscured',
+  'elmPartiallyObscuring',
+  'imgNode',
+])
+const CANT_MEASURE_SVG_TEXT = new Set(['shortTextContent'])
+const SVG_TEXT = /(^|[\s>])(tspan|text)\b/
 
 for (const theme of THEMES) {
   test.describe(`${theme} theme: axe measures, and passes, the contrast of text`, () => {
@@ -276,10 +289,15 @@ for (const theme of THEMES) {
 
     for (const { path, heading } of ROUTES) {
       test(`on ${path}`, async ({ page }) => {
+        // Reduced motion (U8.8): every block is drawn at once, in its final colours. Otherwise the
+        // landing page's sections below the fold wait, invisible, to be scrolled to, and axe would
+        // skip their text without saying so.
+        await page.emulateMedia({ reducedMotion: 'reduce' })
         await page.goto(path)
         await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible()
-        if (path !== '/styleguide') await apiStatusLoaded(page)
+        if (!NO_SHELL.has(path)) await apiStatusLoaded(page)
         await page.addStyleTag({ content: '.canvas-grid { background-image: none !important; }' })
+        await motionSettled(page) // no text caught halfway through a fade-in (U8.8)
 
         const results = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze()
         const failed = results.violations.flatMap((v) => v.nodes.map((n) => n.target.join(' ')))
@@ -289,6 +307,10 @@ for (const theme of THEMES) {
             n.any
               .map((check) => (check.data as { messageKey?: string } | null)?.messageKey ?? '')
               .filter((reason) => !CANT_MEASURE.has(reason))
+              .filter(
+                (reason) =>
+                  !(CANT_MEASURE_SVG_TEXT.has(reason) && SVG_TEXT.test(n.target.join(' '))),
+              )
               .map((reason) => `${n.target.join(' ')} (${reason || 'no reason given'})`),
           )
         expect({ failed, unmeasured }).toEqual({ failed: [], unmeasured: [] })
