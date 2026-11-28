@@ -24,7 +24,7 @@ from querymind.store.errors import (
     MemberNotFoundError,
     StoreUnavailableError,
 )
-from querymind.store.members import Member
+from querymind.store.members import Member, Removal
 from tests.auth_helpers import TEST_USER, KnownAccounts, make_tokens, signed_in
 
 VIEWER = TEST_USER.model_copy(update={"role": "viewer"})
@@ -47,6 +47,8 @@ class FakeMembers:
             )
         }
         self.error: Exception | None = None
+        # Members for whom this workspace is their last: removed, they get this new workspace.
+        self.last_workspace_of: dict[UUID, UUID] = {}
 
     def _check(self) -> None:
         if self.error is not None:
@@ -83,10 +85,11 @@ class FakeMembers:
         self.members[user_id] = after
         return after, before.role
 
-    def remove(self, workspace_id: UUID, user_id: UUID) -> Member:
+    def remove(self, workspace_id: UUID, user_id: UUID) -> Removal:
         member = self._guard(user_id, keeps_admin=False)
         del self.members[user_id]
-        return member
+        # The real store gives a new own workspace to someone removed from their last one.
+        return Removal(member=member, new_workspace_id=self.last_workspace_of.get(user_id))
 
 
 class FakeAudit:
@@ -273,6 +276,20 @@ def test_removing_a_member_is_audited() -> None:
     assert [(e.action, e.detail) for e in audit.entries] == [
         ("member_removed", "ana@example.com (viewer)")
     ]
+
+
+def test_removing_someones_last_workspace_says_they_got_their_own() -> None:
+    members, audit = FakeMembers(), FakeAudit()
+    members.add(TEST_USER.workspace_id, "ana@example.com", "viewer")
+    members.last_workspace_of[ANA] = uuid4()
+    with client(members, audit=audit) as api:
+        response = api.delete(f"/admin/members/{ANA}")
+
+    assert response.status_code == 204  # never refused: an admin can always remove someone
+    (line,) = audit.entries
+    assert line.detail == (
+        "ana@example.com (viewer); their last workspace, so they got a new one of their own"
+    )
 
 
 def test_a_store_failure_is_a_503() -> None:

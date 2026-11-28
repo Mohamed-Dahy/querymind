@@ -20,7 +20,12 @@ from querymind.auth.errors import NotAuthenticatedError
 from querymind.auth.tokens import hash_refresh_token, new_refresh_token
 from querymind.config import Settings
 from querymind.db.connection import connect_app
-from querymind.store.accounts import Account, AccountStore
+from querymind.store.accounts import (
+    Account,
+    AccountStore,
+    ensure_own_workspace,
+    own_workspace_name,
+)
 from querymind.store.audit import AuditStore
 from querymind.store.errors import (
     AccountNotFoundError,
@@ -67,10 +72,24 @@ def sign_up(settings: Settings, accounts: AccountStore) -> Iterator[SignUp]:
     yield make
     with connect_app(settings) as conn:
         for account in made:
-            conn.execute("DELETE FROM querymind_app.users WHERE id = %s", (account.user_id,))
+            # Their sign-up workspace, and any they were given later (removed from their last one).
             conn.execute(
-                "DELETE FROM querymind_app.workspaces WHERE id = %s", (account.workspace_id,)
+                """
+                DELETE FROM querymind_app.workspaces WHERE id = %s OR id IN (
+                    SELECT workspace_id FROM querymind_app.memberships
+                    WHERE user_id = %s AND role = 'admin'
+                )
+                """,
+                (account.workspace_id, account.user_id),
             )
+            conn.execute("DELETE FROM querymind_app.users WHERE id = %s", (account.user_id,))
+
+
+def without_own_workspace(settings: Settings, account: Account) -> None:
+    """Delete the account's sign-up workspace (its membership goes with it), as if they had left
+    it: now they are only in the workspaces they were added to."""
+    with connect_app(settings) as conn:
+        conn.execute("DELETE FROM querymind_app.workspaces WHERE id = %s", (account.workspace_id,))
 
 
 def test_an_admin_adds_lists_reroles_and_removes_a_member(
@@ -90,10 +109,11 @@ def test_an_admin_adds_lists_reroles_and_removes_a_member(
     assert (before, after.role) == ("viewer", "analyst")
 
     removed = members.remove(workspace, ana.user_id)
-    assert removed.role == "analyst"
+    assert removed.member.role == "analyst"
     assert [m.email for m in members.list(workspace)] == [admin.email]
-    # Their own workspace is untouched.
+    # Their own workspace is untouched, and they still had it: no new one.
     assert [m.role for m in members.list(ana.workspace_id)] == ["admin"]
+    assert removed.new_workspace_id is None
 
 
 def test_only_a_signed_up_enabled_user_can_be_added_once(
@@ -204,6 +224,64 @@ def test_two_admins_demoting_each_other_at_once_leave_one_admin(
         first.user_id: "admin",
         second.user_id: "viewer",
     }
+
+
+# --- Every user keeps a workspace (the lockout seen 2026-11-16) ---
+
+
+def test_removed_from_their_last_workspace_they_get_a_new_one_of_their_own(
+    settings: Settings, accounts: AccountStore, members: MemberStore, sign_up: SignUp
+) -> None:
+    admin, ana = sign_up(), sign_up()
+    members.add(admin.workspace_id, ana.email, "viewer")
+    without_own_workspace(settings, ana)
+
+    removal = members.remove(admin.workspace_id, ana.user_id)  # an admin may always remove
+
+    assert removal.new_workspace_id is not None
+    assert [(w.workspace_id, w.role) for w in accounts.workspaces(ana.user_id)] == [
+        (removal.new_workspace_id, "admin")
+    ]
+    found = accounts.find_login(ana.email)
+    assert found is not None and found.account is not None  # so a login can start there
+    assert found.account.workspace_name == own_workspace_name(ana.email)
+
+
+def test_removed_from_their_last_two_workspaces_at_once_they_get_exactly_one(
+    settings: Settings, accounts: AccountStore, members: MemberStore, sign_up: SignUp
+) -> None:
+    """The race the user lock prevents: without it, each removal would count the other's
+    membership as still there, and the user would end up in none."""
+    bob, carol, ana = sign_up(), sign_up(), sign_up()
+    members.add(bob.workspace_id, ana.email, "viewer")
+    members.add(carol.workspace_id, ana.email, "viewer")
+    without_own_workspace(settings, ana)
+    made: list[UUID | None] = []
+
+    # The first removal, up to the count: the user's row is locked until it commits...
+    with members._transaction() as conn:
+        members._guarded(conn, bob.workspace_id, ana.user_id, keeps_admin=False)
+        conn.execute(
+            "DELETE FROM querymind_app.memberships WHERE workspace_id = %s AND user_id = %s",
+            (bob.workspace_id, ana.user_id),
+        )
+        made.append(ensure_own_workspace(conn, ana.user_id, ana.email))  # Carol's is still there
+        # ...so the second removal, started now, waits before it counts.
+        other = threading.Thread(
+            target=lambda: made.append(
+                members.remove(carol.workspace_id, ana.user_id).new_workspace_id
+            )
+        )
+        other.start()
+        time.sleep(0.5)
+        assert other.is_alive(), "the second removal should be waiting on the user's lock"
+    other.join(timeout=10)
+
+    # The first saw one left; the second, after the wait, saw none and made one.
+    assert made[0] is None and made[1] is not None
+    assert [(w.workspace_id, w.role) for w in accounts.workspaces(ana.user_id)] == [
+        (made[1], "admin")
+    ]
 
 
 # --- Switching workspaces (store/accounts.py) ---
@@ -422,3 +500,36 @@ def test_done_when_an_admin_adds_a_viewer_who_switches_in_and_back(
     for action in ("member_added", "role_changed", "member_removed", "workspace_switched"):
         assert action in actions
     assert admin_email in {line.email for line in lines}
+
+
+def test_an_account_stuck_in_no_workspace_gets_in_with_the_right_password_only(
+    settings: Settings, api: TestClient, emails: list[str]
+) -> None:
+    """The bug as seen live (2026-11-16): the right password got "Wrong email or password"."""
+    address, signed = signed_up(api, emails)
+    own_workspace = signed["user"]["workspace"]["id"]
+    with connect_app(settings) as conn:  # stuck, as before the fix: in no workspace at all
+        conn.execute("DELETE FROM querymind_app.workspaces WHERE id = %s", (own_workspace,))
+
+    def workspaces() -> int:
+        with connect_app(settings) as conn:
+            row = conn.execute("SELECT count(*) FROM querymind_app.workspaces").fetchone()
+        return row[0] if row else -1
+
+    before = workspaces()
+    wrong = api.post("/auth/login", json={"email": address, "password": "not the password!"})
+    assert (wrong.status_code, wrong.json()["error"]) == (401, "invalid_login")
+    assert workspaces() == before  # knowing the email changes nothing
+
+    right = api.post("/auth/login", json={"email": address, "password": PASSWORD})
+    assert right.status_code == 200
+    home = right.json()["user"]
+    assert home["role"] == "admin" and home["workspace"]["id"] != own_workspace
+    again = api.post("/auth/login", json={"email": address, "password": PASSWORD}).json()
+    assert again["user"]["workspace"]["id"] == home["workspace"]["id"]
+    assert workspaces() == before + 1  # one new workspace, not one per login
+
+    lines, _ = AuditStore(settings).list(UUID(home["workspace"]["id"]))
+    details = [line.detail for line in lines if line.action == "login"]
+    assert len(details) == 2  # the healing login says so; the next one is an ordinary login
+    assert details.count("was in no workspace, so got a new one of their own") == 1

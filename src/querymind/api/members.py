@@ -152,5 +152,9 @@ def change_role(
 )
 def remove_member(user_id: UUID, admin: AdminUser, members: Members, audit: Audit) -> None:
     """Take a member out of your workspace (yourself too, if another admin stays). Audited."""
-    member = members.remove(admin.workspace_id, user_id)
-    _audit(audit, admin, "member_removed", "ok", f"{member.email} ({member.role})")
+    removal = members.remove(admin.workspace_id, user_id)
+    member = removal.member
+    detail = f"{member.email} ({member.role})"
+    if removal.new_workspace_id is not None:  # it was their last one: they got their own
+        detail += "; their last workspace, so they got a new one of their own"
+    _audit(audit, admin, "member_removed", "ok", detail)

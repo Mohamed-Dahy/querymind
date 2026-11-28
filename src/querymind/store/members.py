@@ -4,7 +4,7 @@
     members.list(workspace_id)                          # every member, oldest first
     members.add(workspace_id, "ana@example.com", "viewer")
     members.set_role(workspace_id, user_id, "analyst")  # -> (the member now, their old role)
-    members.remove(workspace_id, user_id)               # -> the member as they were
+    members.remove(workspace_id, user_id)               # -> Removal: the member as they were
 
 Only an admin calls these (api/members.py). A member is a row of `querymind_app.memberships`; the
 person must have signed up already (no invitations). The role decides the tables (5.2), the
@@ -15,6 +15,10 @@ here applies at the member's next request.
 yourself included. Two admins demoting each other at the same moment could each see "there's
 another admin" and both succeed; so each change first locks the workspace's admin rows
 (`SELECT … FOR UPDATE`), and the second one waits, then counts again.
+
+**A user always keeps a workspace.** Removed from their last one, they get a new empty one of their
+own in the same transaction, as at sign-up (store/accounts.py `ensure_own_workspace`); otherwise
+they could never log in again.
 
 Like the other stores: one connection per call, every value passed as a parameter.
 """
@@ -33,6 +37,7 @@ from querymind.auth.tokens import Role
 from querymind.config import Settings
 from querymind.db.connection import AppConnect, connect_app
 from querymind.db.errors import DatabaseUnavailableError
+from querymind.store.accounts import ensure_own_workspace
 from querymind.store.errors import (
     AccountNotFoundError,
     AlreadyMemberError,
@@ -60,6 +65,16 @@ class Member(BaseModel):
     role: Role
     row_scope: tuple[str, ...] | None  # None = every row (and always for an admin)
     added_at: datetime
+
+
+class Removal(BaseModel):
+    """A removed member, as they were (for the audit log), and the workspace they got if this
+    was their last one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    member: Member
+    new_workspace_id: UUID | None = None
 
 
 class MemberStore:
@@ -155,12 +170,13 @@ class MemberStore:
             raise StoreUnavailableError("The role wasn't changed.")
         return after, before.role
 
-    def remove(self, workspace_id: UUID, user_id: UUID) -> Member:
+    def remove(self, workspace_id: UUID, user_id: UUID) -> Removal:
         """Take a member out of the workspace. Returns them as they were (for the audit log).
 
         Their conversations in this workspace stay (they are theirs); added again, they see them
         again. Their next request is refused (the API reads the membership every time) and their
-        next refresh takes them to their own workspace (store/accounts.py).
+        next refresh takes them to their own workspace (store/accounts.py). Was this their last
+        workspace? Then they get a new empty one of their own, in this same transaction.
 
         Raises:
             MemberNotFoundError: not a member of this workspace.
@@ -172,7 +188,9 @@ class MemberStore:
                 "DELETE FROM querymind_app.memberships WHERE workspace_id = %s AND user_id = %s",
                 (workspace_id, user_id),
             )
-        return member
+            # After the admin locks above, always in this order: no deadlock with another removal.
+            new_workspace = ensure_own_workspace(conn, user_id, member.email)
+        return Removal(member=member, new_workspace_id=new_workspace)
 
     def _guarded(
         self, conn: psycopg.Connection, workspace_id: UUID, user_id: UUID, *, keeps_admin: bool

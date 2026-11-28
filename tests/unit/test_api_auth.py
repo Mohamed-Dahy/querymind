@@ -15,7 +15,7 @@ from querymind.api.auth import REFRESH_COOKIE, CookieSettings
 from querymind.api.main import create_app
 from querymind.auth.errors import EmailTakenError, NotAuthenticatedError
 from querymind.auth.passwords import hash_password
-from querymind.store.accounts import Account, Membership
+from querymind.store.accounts import Account, LoginMatch, Membership, own_workspace_name
 from querymind.store.errors import AccountsUnavailableError, MemberNotFoundError
 from tests.auth_helpers import make_tokens
 
@@ -32,6 +32,8 @@ class FakeAccounts:
         self.sessions: dict[str, Account] = {}  # live refresh token hash -> account
         self.ended: list[str] = []
         self.joined: dict[UUID, list[Account]] = {}  # other workspaces a user was added to (5.12)
+        self.homeless: set[str] = set()  # emails whose account is in no workspace
+        self.homes_made = 0
 
     def _check(self) -> None:
         if self.error is not None:
@@ -51,9 +53,33 @@ class FakeAccounts:
         self.users[email] = (account, password_hash)
         return account
 
-    def find_login(self, email: str) -> tuple[Account, str] | None:
+    def find_login(self, email: str) -> LoginMatch | None:
         self._check()
-        return self.users.get(email)
+        found = self.users.get(email)
+        if found is None:
+            return None
+        account, password_hash = found
+        return LoginMatch(
+            user_id=account.user_id,
+            email=email,
+            password_hash=password_hash,
+            account=None if email in self.homeless else account,
+        )
+
+    def home(self, user_id: Any, email: str) -> Account | None:
+        """A new own workspace for a homeless account, as the real store's `home` makes it."""
+        self.homes_made += 1
+        self.homeless.discard(email)
+        old, password_hash = self.users[email]
+        account = old.model_copy(
+            update={
+                "workspace_id": uuid4(),
+                "workspace_name": own_workspace_name(email),
+                "role": "admin",
+            }
+        )
+        self.users[email] = (account, password_hash)
+        return account
 
     def _all(self, user_id: Any) -> list[Account]:
         own = [a for a, _ in self.users.values() if a.user_id == user_id]
@@ -218,6 +244,36 @@ def test_a_failed_login_never_says_which_part_was_wrong(email: str) -> None:
     assert response.status_code == 401
     assert response.json() == {"error": "invalid_login", "message": "Wrong email or password."}
     assert REFRESH_COOKIE not in response.cookies
+
+
+def test_an_account_in_no_workspace_logs_in_to_a_new_one_of_its_own() -> None:
+    """The lockout (seen 2026-11-16): removed from every workspace, the right password was
+    answered "Wrong email or password" forever."""
+    accounts = FakeAccounts()
+    signed_up(accounts)
+    accounts.homeless.add("ana@example.com")
+    with client(accounts) as api:
+        response = api.post("/auth/login", json={"email": "ana@example.com", "password": PASSWORD})
+        again = api.post("/auth/login", json={"email": "ana@example.com", "password": PASSWORD})
+
+    assert response.status_code == 200
+    user = response.json()["user"]
+    assert (user["role"], user["workspace"]["name"]) == ("admin", "ana's workspace")
+    assert again.json()["user"]["workspace"]["id"] == user["workspace"]["id"]
+    assert accounts.homes_made == 1  # the second login found it: no second workspace
+
+
+def test_a_wrong_password_makes_no_workspace_for_an_account_in_none() -> None:
+    accounts = FakeAccounts()
+    signed_up(accounts)
+    accounts.homeless.add("ana@example.com")
+    with client(accounts) as api:
+        response = api.post(
+            "/auth/login", json={"email": "ana@example.com", "password": "wrong password!"}
+        )
+
+    assert response.status_code == 401 and response.json()["error"] == "invalid_login"
+    assert accounts.homes_made == 0  # knowing the email isn't enough to change the account
 
 
 def test_refresh_gives_a_new_token_and_a_new_cookie() -> None:
