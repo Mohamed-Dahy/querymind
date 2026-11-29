@@ -29,6 +29,7 @@ from querymind.agent.registry import PipelineRegistry
 from querymind.api.admin import router as admin_router
 from querymind.api.auth import CookieSettings
 from querymind.api.auth import router as auth_router
+from querymind.api.boards import router as boards_router
 from querymind.api.connections import router as connections_router
 from querymind.api.conversations import router as conversations_router
 from querymind.api.deps import AnswersQuestions, ManagesConversations, StreamsAnswers
@@ -209,6 +210,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.include_router(router)
+    app.include_router(boards_router)  # 7.3
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(llm_keys_router)

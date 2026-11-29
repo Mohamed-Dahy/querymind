@@ -77,6 +77,7 @@ from querymind.db.connection import connect_readonly
 from querymind.db.errors import DatabaseUnavailableError, QueryExecutionError, QueryTimeoutError
 from querymind.db.executor import QueryResult, execute_query
 from querymind.db.schema import SchemaInfo, read_row_counts, read_schema
+from querymind.insights.board import BoardPlan, plan_board
 from querymind.insights.change import ChangeRequest
 from querymind.llm import LLMProvider
 from querymind.llm.embeddings import EmbeddingProvider
@@ -598,6 +599,23 @@ class Pipeline:
         """Every table of this database the read-only login can read (reads the schema once)."""
         catalog, _ = self._schema_info()
         return sorted(catalog.schema.table_names)
+
+    def plan_board(
+        self,
+        request: str,
+        *,
+        llm: LLMProvider | None = None,
+        allowed_tables: frozenset[str] | None = None,
+    ) -> BoardPlan:
+        """A dashboard's title and questions for one sentence (7.3), on this database's tables
+        that the user may use (5.2). One LLM call: the workspace's own key (`llm`), else ours.
+
+        Raises:
+            NoPermittedTablesError: no table of this database is allowed.
+            LLMProviderError / LLMOutputError: the LLM could not plan it.
+        """
+        catalog, _, _ = self._view(allowed_tables)
+        return plan_board(llm or self._llm, request, catalog.schema)
 
     def _view(
         self, allowed: frozenset[str] | None, mask_pii: bool = False, *, scoped: bool = False

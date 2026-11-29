@@ -321,6 +321,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/boards/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan Board
+         * @description Plan a dashboard: its title and the questions to ask, one chart each.
+         */
+        post: operations["plan_board_boards_plan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/catalog": {
         parameters: {
             query?: never;
@@ -1079,6 +1099,30 @@ export interface components {
             url: string;
             /** Version Note */
             version_note: string;
+        };
+        /** BoardPlanResponse */
+        BoardPlanResponse: {
+            /**
+             * Questions
+             * @description Ask each one (POST /ask/stream) for one chart; at most 6
+             */
+            questions: string[];
+            /** Title */
+            title: string;
+        };
+        /** BoardRequest */
+        BoardRequest: {
+            /**
+             * Connection Id
+             * @description One of the workspace's own databases; leave out for the demo
+             */
+            connection_id?: string | null;
+            /**
+             * Request
+             * @description The dashboard you want, in one sentence
+             * @example Build me a sales overview
+             */
+            request: string;
         };
         /** BusinessMeaning */
         BusinessMeaning: {
@@ -3684,6 +3728,84 @@ export interface operations {
             };
             /** @description Not logged in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    plan_board_boards_plan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardPlanResponse"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No table of this database is yours to use */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Your own database needs your own LLM key */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An empty or too long request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many questions: wait Retry-After */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The LLM failed */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

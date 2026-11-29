@@ -828,6 +828,61 @@
         "title": "BirdInfo",
         "type": "object"
       },
+      "BoardPlanResponse": {
+        "properties": {
+          "questions": {
+            "description": "Ask each one (POST /ask/stream) for one chart; at most 6",
+            "items": {
+              "type": "string"
+            },
+            "title": "Questions",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "questions"
+        ],
+        "title": "BoardPlanResponse",
+        "type": "object"
+      },
+      "BoardRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of the workspace's own databases; leave out for the demo",
+            "title": "Connection Id"
+          },
+          "request": {
+            "description": "The dashboard you want, in one sentence",
+            "examples": [
+              "Build me a sales overview"
+            ],
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Request",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "title": "BoardRequest",
+        "type": "object"
+      },
       "BusinessMeaning": {
         "properties": {
           "database": {
@@ -6043,6 +6098,103 @@
         "summary": "Workspaces",
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/boards/plan": {
+      "post": {
+        "description": "Plan a dashboard: its title and the questions to ask, one chart each.",
+        "operationId": "plan_board_boards_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BoardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardPlanResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No table of this database is yours to use"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Your own database needs your own LLM key"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An empty or too long request"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many questions: wait Retry-After"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The LLM failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Plan Board",
+        "tags": [
+          "questions"
         ]
       }
     },
