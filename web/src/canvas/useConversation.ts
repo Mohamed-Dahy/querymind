@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext } from 'react'
 
 import type { ConversationDetail, RerunResult } from '@/api/conversations'
+import type { ChangeRequest } from '@/api/stream'
 
 import { conversationAt, NEW_CONVERSATION, type CanvasStore, type Conversation } from './state'
 
@@ -9,7 +10,8 @@ export type DraftState = { draft: string }
 
 export type CanvasContextValue = {
   store: CanvasStore
-  ask: (key: string, question: string, parentId?: string) => void
+  /** `change`: a "Why did it change?" follow-up (7.2), sent to its own route. */
+  ask: (key: string, question: string, parentId?: string, change?: ChangeRequest) => void
   retry: (key: string, cellId: string) => void
   stop: (cellId: string) => void
   newConversation: () => void
@@ -38,7 +40,7 @@ export type ConversationView = {
   conversation: Conversation
   /** A question is running: the composer and the examples wait (one question at a time). */
   busy: boolean
-  ask: (question: string, parentId?: string) => void
+  ask: (question: string, parentId?: string, change?: ChangeRequest) => void
   /** Runs a failed cell's question again, in that cell. */
   retry: (cellId: string) => void
   /** Stops a running cell's question. */
@@ -54,7 +56,8 @@ export function useConversation(key: string): ConversationView {
   const conversation = conversationAt(store, key)
   const busy = conversation.cells.some((cell) => cell.status === 'running')
   const ask = useCallback(
-    (question: string, parentId?: string) => askIn(key, question, parentId),
+    (question: string, parentId?: string, change?: ChangeRequest) =>
+      askIn(key, question, parentId, change),
     [askIn, key],
   )
   const retry = useCallback((cellId: string) => retryIn(key, cellId), [retryIn, key])

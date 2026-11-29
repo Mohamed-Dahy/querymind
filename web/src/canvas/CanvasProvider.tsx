@@ -4,7 +4,12 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { ApiError, type AskRequest } from '@/api/client'
 import { CONVERSATIONS_KEY, type ConversationDetail, type RerunResult } from '@/api/conversations'
-import { askStream, type AskStreamOptions } from '@/api/stream'
+import {
+  askStream,
+  type AskStreamOptions,
+  type ChangeAskRequest,
+  type ChangeRequest,
+} from '@/api/stream'
 import type { DatabaseId } from '@/api/explorer'
 import { useDatabase } from '@/layout/useDatabase'
 import { KEEP_FOCUS } from '@/layout/useFocusOnRouteChange'
@@ -56,8 +61,13 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
   // Asking is never retried automatically (queryClient.ts): every try spends LLM quota.
   const { mutateAsync } = useMutation({
-    mutationFn: ({ body, options }: { body: AskRequest; options: AskStreamOptions }) =>
-      askStream(body, options),
+    mutationFn: ({
+      body,
+      options,
+    }: {
+      body: AskRequest | ChangeAskRequest
+      options: AskStreamOptions
+    }) => askStream(body, options),
   })
   // Every running question, to cancel it. `named`: its conversation has an id already.
   // `stopped`: the user pressed Stop, so the cell stays and says so.
@@ -89,7 +99,11 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
       key: string,
       cellId: string,
       question: string,
-      { fresh = false, connectionId }: { fresh?: boolean; connectionId?: DatabaseId } = {},
+      {
+        fresh = false,
+        connectionId,
+        change,
+      }: { fresh?: boolean; connectionId?: DatabaseId; change?: ChangeRequest | undefined } = {},
     ) => {
       // The id comes from the conversation, not the URL: a follow-up typed at `/` right after the
       // first answer must continue that conversation. `fresh`: it was only just reset, which
@@ -112,10 +126,13 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
       running.current.set(cellId, run)
       try {
         const reply = await mutateAsync({
+          // 7.2: a "Why did it change?" question follows up an answer, so it always has an id.
           body:
             conversationId === null
               ? { question, conversation_id: null, connection_id: database }
-              : { question, conversation_id: conversationId },
+              : change !== undefined
+                ? { question, conversation_id: conversationId, change }
+                : { question, conversation_id: conversationId },
           options: {
             signal: controller.signal,
             onEvent: (event) => dispatch({ key: target, type: 'traced', cellId, event }),
@@ -191,7 +208,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
         dispatch({ key: NEW_CONVERSATION, type: 'asked', cellId, question, connectionId })
         void send(NEW_CONVERSATION, cellId, question, { fresh: true, connectionId })
       },
-      ask: (key, question, parentId) => {
+      ask: (key, question, parentId, change) => {
         const cellId = `cell-${++lastCellId}`
         // A new conversation's first question: it goes to the database chosen now.
         const fresh = conversationAt(latest.current.store, key)
@@ -204,8 +221,12 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
           question,
           ...(parentId !== undefined && { parentId }),
           ...(connectionId !== undefined && { connectionId }),
+          ...(change !== undefined && { change }),
         })
-        void send(key, cellId, question, connectionId !== undefined ? { connectionId } : {})
+        void send(key, cellId, question, {
+          ...(connectionId !== undefined && { connectionId }),
+          change,
+        })
       },
       retry: (key, cellId) => {
         const cell = conversationAt(latest.current.store, key).cells.find(
@@ -213,7 +234,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
         )
         if (cell === undefined) return
         dispatch({ key, type: 'retried', cellId })
-        void send(key, cellId, cell.question)
+        void send(key, cellId, cell.question, { change: cell.change })
       },
       stop: (cellId) => {
         const run = running.current.get(cellId)

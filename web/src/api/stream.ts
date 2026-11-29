@@ -29,6 +29,11 @@ export type TraceEvent =
   | Schemas['CheckedEvent']
 export type StreamEvent = TraceEvent | Schemas['FinalEvent'] | Schemas['ErrorEvent']
 
+/** "Why did it change?" (7.2): what to explain, sent to POST /ask/change/stream. */
+export type ChangeRequest = Schemas['ChangeRequest']
+export type ChangeAskRequest = Schemas['ChangeAskRequest']
+export type ChangeBreakdown = Schemas['ChangeBreakdown']
+
 // The API sends a ping every 15 s while it works. This long with no bytes at all means a dead line.
 export const STREAM_IDLE_TIMEOUT_MS = 45_000
 
@@ -64,10 +69,12 @@ const TOTAL_TIMEOUT = 'total'
 const IDLE_TIMEOUT = 'idle'
 
 async function readStream(
-  body: AskRequest,
+  body: AskRequest | ChangeAskRequest,
   signal: AbortSignal | undefined,
   onEvent: (event: TraceEvent) => void,
 ): Promise<AskReply> {
+  // A "Why did it change?" question has its own route (7.2); everything else is the same.
+  const url = 'change' in body ? `${ASK_URL}/change/stream` : `${ASK_URL}/stream`
   // Our own timers (not AbortSignal.timeout), so tests can fast-forward them.
   const timeout = new AbortController()
   const total = setTimeout(() => timeout.abort(TOTAL_TIMEOUT), ASK_TIMEOUT_MS)
@@ -78,7 +85,7 @@ async function readStream(
   try {
     // authFetch: with the access token, refreshed once on a 401 (U7.1).
     const response = await authFetch(
-      new Request(`${ASK_URL}/stream`, {
+      new Request(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -141,9 +148,10 @@ export type AskStreamOptions = {
  *
  * If the stream breaks before its first event (a proxy that can't stream, say), it asks `POST /ask`
  * once instead. After an event it never does: the run has started, and each one costs LLM quota.
+ * A "Why did it change?" question has no plain route to fall back on.
  */
 export async function askStream(
-  body: AskRequest,
+  body: AskRequest | ChangeAskRequest,
   { signal, onEvent }: AskStreamOptions,
 ): Promise<AskReply> {
   let started = false
@@ -154,7 +162,7 @@ export async function askStream(
     })
   } catch (error) {
     if (!(error instanceof StreamBroken)) throw error
-    if (started) {
+    if (started || 'change' in body) {
       throw new ApiError(
         'stream_interrupted',
         'The connection to the API was lost before the answer arrived.',

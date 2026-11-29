@@ -2,7 +2,7 @@ import { CornerDownRight } from 'lucide-react'
 import { lazy, Suspense } from 'react'
 
 import type { RerunResult } from '@/api/conversations'
-import type { TraceEvent } from '@/api/stream'
+import type { ChangeRequest, TraceEvent } from '@/api/stream'
 import { ChannelBar } from '@/components/Instrument'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -34,8 +34,8 @@ type CellProps = {
   parentQuestion: string | undefined
   /** A question is running in this conversation: anything that would ask another one waits. */
   busy: boolean
-  /** Asks a question that continues from this cell. */
-  onAsk: (question: string, parentId: string) => void
+  /** Asks a question that continues from this cell (`change`: a "Why did it change?", 7.2). */
+  onAsk: (question: string, parentId: string, change?: ChangeRequest) => void
   /** Runs this failed cell's question again, in place. */
   onRetry: (cellId: string) => void
   /** Puts this cell's question back in the composer, to change it. */
@@ -187,6 +187,8 @@ function CellBody({
             reply={reply}
             saved={cell.saved}
             onRerun={(result) => onRerun(cell.id, result)}
+            busy={busy}
+            onExplainChange={(change, question) => onAsk(question, cell.id, change)}
             actions={
               <>
                 {/* Every cell has this button, so the description says which question it is for. */}

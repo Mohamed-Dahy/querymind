@@ -136,6 +136,33 @@ function stackedChart(
   }
 }
 
+/** One point on a line chart's time axis: its value as the rows hold it, and its label. */
+export type Period = { value: string | number; label: string }
+
+/**
+ * The time axis of a line chart (7.2's "Why did it change?" picks two of these), in time order,
+ * labelled as the chart labels them. Empty for any other chart.
+ */
+export function periods(
+  spec: ServerChart | null | undefined,
+  columns: readonly string[],
+  rows: Rows,
+): Period[] {
+  if (spec?.kind !== 'line' || spec.x === null || spec.x === undefined) return []
+  const x = spec.x
+  const type = inferColumnType(rows.map((row) => row[x]))
+  const isMonth = /month/i.test(columns[x] ?? '') && type === 'number'
+  const values = [...new Set(rows.map((row) => row[x]))].filter(
+    (value): value is string | number => typeof value === 'string' || typeof value === 'number',
+  )
+  return values
+    .toSorted((a, b) => compareValues(a, b, type))
+    .map((value) => ({
+      value,
+      label: isMonth ? monthName(value as number) : timeLabel(value, type),
+    }))
+}
+
 /** Month 1–12 as a short name in the browser's language ("Jan"); other numbers as they are. */
 function monthName(month: number): string {
   if (month < 1 || month > 12) return String(month)

@@ -22,7 +22,7 @@ import type { MemberInfo, Role } from '@/api/members'
 import type { RestrictedRole } from '@/api/permissions'
 import type { DictionaryEdit } from '@/api/onboarding'
 import type { SaveConnectionRequest, SaveLLMKeyRequest } from '@/api/settings'
-import type { StreamEvent, TraceEvent } from '@/api/stream'
+import type { ChangeAskRequest, StreamEvent, TraceEvent } from '@/api/stream'
 import {
   answer,
   answerStream,
@@ -49,6 +49,7 @@ import {
   type MockErrorCode,
 } from './fixtures'
 import { mockAuditPage } from './audit'
+import { changeAnswer } from './change'
 import { isLimitName, LIMIT_PREFIX, limitError } from './limits'
 import { CONTACTS, contactsAnswer } from './masking'
 import {
@@ -327,6 +328,13 @@ export const handlers = [
     if (code === 'rate_limited') return limitError('questions_minute')
     if (code && code in errors) return errorStream(code as MockErrorCode)
     return replyStream(body)
+  }),
+  // 7.2: "Why did it change?" Its own route, like the real API; a hand-written breakdown.
+  http.post(`${ASK_URL}/change/stream`, async ({ request }) => {
+    const body = (await request.json()) as ChangeAskRequest
+    const reply = changeAnswer(body)
+    recordTurn(reply, answerStream, null)
+    return streamOf([...answerStream, { type: 'final', reply }])
   }),
   http.post(ASK_URL, async ({ request }) => {
     const body = (await request.json()) as AskRequest

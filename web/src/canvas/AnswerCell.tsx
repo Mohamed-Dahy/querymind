@@ -14,7 +14,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { csvFileName, downloadCsv, toCsv } from '@/lib/csv'
 import { Reveal } from '@/motion'
 
+import type { ChangeRequest } from '@/api/stream'
+
 import { CertaintyMeter } from './CertaintyMeter'
+import { ChangeView, WhyChange } from './ChangeView'
 import { chartFromSpec } from './pickChart'
 import { HiddenColumnsNote } from './HiddenValue'
 import { ResultTable } from './ResultTable'
@@ -72,6 +75,8 @@ export function AnswerCell({
   saved,
   onRerun,
   actions,
+  busy = false,
+  onExplainChange,
 }: {
   reply: AskResponse
   /** Set when this answer came from the saved history. */
@@ -79,6 +84,10 @@ export function AnswerCell({
   onRerun?: (result: RerunResult) => void
   /** What to do next with this answer (Follow up, Save question): at the foot of the readings. */
   actions?: ReactNode
+  /** Another question is running in this conversation. */
+  busy?: boolean
+  /** "Why did it change?" (7.2): asks the follow-up. Without it, a line chart has no such button. */
+  onExplainChange?: ((change: ChangeRequest, question: string) => void) | undefined
 }) {
   // The server chose the chart (7.1); here it only becomes points to draw.
   const chart = useMemo(
@@ -158,6 +167,9 @@ export function AnswerCell({
 
           {saved?.freshAt !== undefined && <FreshRowsNote saved={saved} freshAt={saved.freshAt} />}
 
+          {/* 7.2: this answer is a breakdown; its sentence is the answer above. */}
+          {reply.change && <ChangeView change={reply.change} />}
+
           {/* The chart first when one fits; otherwise the table opens (one row, no numbers…). The key:
           after a re-run the Chart tab may appear, and it should open on it. */}
           <Reveal delay={0.16}>
@@ -177,6 +189,18 @@ export function AnswerCell({
                   >
                     <ResultChart spec={chart} />
                   </Suspense>
+                  {/* 7.2: a line over time can be asked why it moved. */}
+                  {chart.kind === 'line' && onExplainChange && (
+                    <div className="pt-3">
+                      <WhyChange
+                        chart={reply.chart}
+                        columns={reply.columns}
+                        rows={reply.rows}
+                        busy={busy}
+                        onExplain={onExplainChange}
+                      />
+                    </div>
+                  )}
                 </TabsContent>
               )}
               <TabsContent value="table" className={`space-y-3 pt-2 ${PANEL_IN}`}>

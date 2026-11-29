@@ -9,7 +9,7 @@
 import type { AskReply, LimitName } from '@/api/client'
 import type { ConversationDetail, RerunResult } from '@/api/conversations'
 import type { DatabaseId } from '@/api/explorer'
-import type { TraceEvent } from '@/api/stream'
+import type { ChangeRequest, TraceEvent } from '@/api/stream'
 
 /** The key of the conversation that has no id yet: the canvas at `/`. */
 export const NEW_CONVERSATION = 'new'
@@ -44,6 +44,8 @@ export type Cell = {
   trace?: TraceEvent[]
   /** Set on a cell that came from the saved history, whose rows aren't stored. */
   saved?: SavedInfo
+  /** A "Why did it change?" question (7.2): what it explains, so Retry asks the same again. */
+  change?: ChangeRequest
 }
 
 export type SavedInfo = {
@@ -70,6 +72,8 @@ export type ConversationAction =
       parentId?: string
       /** The database a new conversation's first question goes to. */
       connectionId?: DatabaseId
+      /** A "Why did it change?" question (7.2). */
+      change?: ChangeRequest
     }
   | { type: 'traced'; cellId: string; event: TraceEvent }
   | { type: 'replied'; cellId: string; reply: AskReply }
@@ -81,9 +85,10 @@ export type ConversationAction =
 export function conversationReducer(state: Conversation, action: ConversationAction): Conversation {
   switch (action.type) {
     case 'asked': {
-      const { cellId, question, parentId, connectionId } = action
+      const { cellId, question, parentId, connectionId, change } = action
       const cell: Cell = { id: cellId, question, status: 'running' }
       if (parentId !== undefined) cell.parentId = parentId
+      if (change !== undefined) cell.change = change
       const next = { ...state, cells: [...state.cells, cell] }
       // Only the first question picks the database; a follow-up can't move the conversation.
       const first = state.cells.length === 0 && state.id === null
