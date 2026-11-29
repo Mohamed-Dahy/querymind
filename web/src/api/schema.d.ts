@@ -122,6 +122,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ask/change/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask Change Stream
+         * @description "Why did it change?" (7.2): a follow-up that splits an earlier answer's change between two
+         *     periods by 2-3 dimensions, streamed like `POST /ask/stream`.
+         *
+         *     Send the earlier answer's `conversation_id`, its measure and time column, and the two
+         *     periods. The `final` reply's `change` holds the breakdown (each dimension's biggest movers,
+         *     the best one first) and `answer` is its sentence. The SQL is validated and limited like any
+         *     question's. If the agent's rows can't be broken down, the reply is a plain answer with a
+         *     warning and `change` null.
+         */
+        post: operations["ask_change_stream_ask_change_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ask/stream": {
         parameters: {
             query?: never;
@@ -839,6 +866,8 @@ export interface components {
              * @default []
              */
             attempts: components["schemas"]["FailedAttempt"][];
+            /** @description "Why did it change?" (7.2, POST /ask/change/stream): the breakdown, its sentence is `answer`. Null on every other answer */
+            change?: components["schemas"]["ChangeBreakdown"] | null;
             /** @description The chart that fits these rows, as column positions (7.1); kind 'none' says why there is none. Null on answers saved before 7.1 */
             chart?: components["schemas"]["ChartSpec"] | null;
             /** Columns */
@@ -1104,6 +1133,86 @@ export interface components {
             row_count: number | null;
         };
         /**
+         * ChangeAskRequest
+         * @description "Why did it change?" (7.2): a follow-up on an earlier answer, with what to explain.
+         */
+        ChangeAskRequest: {
+            change: components["schemas"]["ChangeRequest"];
+            /**
+             * Connection Id
+             * @description Ask one of the workspace's own databases (GET /connections). Leave it out for the demo database. A follow-up stays on its conversation's database.
+             */
+            connection_id?: string | null;
+            /**
+             * Conversation Id
+             * Format: uuid
+             * @description The conversation of the earlier answer: its SQL defines the measure
+             */
+            conversation_id: string;
+            /**
+             * Question
+             * @description A question about the data, in plain language
+             * @example Which 5 products are the most expensive?
+             */
+            question: string;
+        };
+        /**
+         * ChangeBreakdown
+         * @description The whole explanation: totals, each dimension's movers, and one sentence.
+         */
+        ChangeBreakdown: {
+            /** After Label */
+            after_label: string;
+            /** Before Label */
+            before_label: string;
+            /**
+             * Dimensions
+             * @description The one that explains it best first
+             */
+            dimensions: components["schemas"]["DimensionBreakdown"][];
+            /** Measure */
+            measure: string;
+            /**
+             * Percent Change
+             * @description null when the earlier total was 0
+             */
+            percent_change: number | null;
+            /** Sentence */
+            sentence: string;
+            /** Total After */
+            total_after: number;
+            /** Total Before */
+            total_before: number;
+            /** Total Change */
+            total_change: number;
+        };
+        /**
+         * ChangeRequest
+         * @description What to explain: a measure between two values of a time column of an earlier answer.
+         */
+        ChangeRequest: {
+            /**
+             * After
+             * @description The later period, as the time column held it
+             */
+            after: string | number;
+            /**
+             * Before
+             * @description The earlier period, as the time column held it
+             */
+            before: string | number;
+            /**
+             * Measure
+             * @description The number column, e.g. sales
+             */
+            measure: string;
+            /**
+             * Period Column
+             * @description The time column, e.g. order_month
+             */
+            period_column: string;
+        };
+        /**
          * ChartSpec
          * @description The chart for a result, as column positions; `kind="none"` + `reason` when none fits.
          */
@@ -1231,6 +1340,28 @@ export interface components {
             sslmode: "verify-full" | "require" | "prefer" | "disable";
             /** User */
             user: string;
+        };
+        /**
+         * Contributor
+         * @description One value of a dimension, and how much of the change it explains.
+         */
+        Contributor: {
+            /** After */
+            after: number;
+            /** Before */
+            before: number;
+            /**
+             * Change
+             * @description after - before
+             */
+            change: number;
+            /**
+             * Share
+             * @description change / the total change, e.g. 0.72; null when the total didn't change
+             */
+            share: number | null;
+            /** Value */
+            value: string;
         };
         /**
          * ConversationDetail
@@ -1363,6 +1494,21 @@ export interface components {
              * @default false
              */
             reviewed: boolean;
+        };
+        /** DimensionBreakdown */
+        DimensionBreakdown: {
+            /**
+             * Contributors
+             * @description The biggest movers first
+             */
+            contributors: components["schemas"]["Contributor"][];
+            /** Dimension */
+            dimension: string;
+            /**
+             * Top Share
+             * @description The biggest mover's share: how concentrated
+             */
+            top_share: number | null;
         };
         /**
          * ErrorEvent
@@ -3168,6 +3314,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ask_change_stream_ask_change_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeAskRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Invalid question or periods */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many questions: wait Retry-After seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["ErrorResponse"];
                 };
             };
         };

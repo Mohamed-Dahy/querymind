@@ -26,6 +26,8 @@ from querymind.agent.schemas import (
     ShownSchema,
 )
 from querymind.api.ratelimit import LimitName
+from querymind.db.executor import QueryResult
+from querymind.insights.change import ChangeBreakdown, ChangeRequest, explain_change, shape_problem
 from querymind.insights.charts import ChartSpec, pick_chart
 from querymind.store.conversations import ConversationSummary, SavedQuestion, TableQuestion
 
@@ -49,6 +51,17 @@ class AskRequest(BaseModel):
         description="Ask one of the workspace's own databases (GET /connections). Leave it out for "
         "the demo database. A follow-up stays on its conversation's database.",
     )
+
+
+class ChangeAskRequest(AskRequest):
+    """ "Why did it change?" (7.2): a follow-up on an earlier answer, with what to explain."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    conversation_id: UUID = Field(
+        description="The conversation of the earlier answer: its SQL defines the measure"
+    )
+    change: ChangeRequest
 
 
 class ResultWarning(BaseModel):
@@ -128,6 +141,11 @@ class AskResponse(BaseModel):
         default=None,
         description="The chart that fits these rows, as column positions (7.1); kind 'none' says "
         "why there is none. Null on answers saved before 7.1",
+    )
+    change: ChangeBreakdown | None = Field(
+        default=None,
+        description='"Why did it change?" (7.2, POST /ask/change/stream): the breakdown, its '
+        "sentence is `answer`. Null on every other answer",
     )
 
     @classmethod
@@ -221,6 +239,31 @@ def reply_from(
         conversation_id=conversation_id,
         message=reply.message,
         usage=reply.usage,
+    )
+
+
+def with_breakdown(
+    response: AskResponse | ClarificationResponse | RefusalResponse,
+    change: ChangeRequest | None,
+) -> AskResponse | ClarificationResponse | RefusalResponse:
+    """For a "Why did it change?" answer (7.2): the breakdown of its rows, and its sentence as
+    the answer. Anything else is returned as it is: an ordinary question, the agent asking back,
+    or rows the breakdown can't read (the answer then keeps its `change_shape` warning)."""
+    if change is None or not isinstance(response, AskResponse):
+        return response
+    result = QueryResult(
+        columns=response.columns,
+        rows=response.rows,
+        row_count=response.row_count,
+        truncated=response.truncated,
+        duration_ms=0,
+        masked_columns=response.masked_columns,
+    )
+    if shape_problem(result) is not None:
+        return response
+    breakdown = explain_change(result, change)
+    return response.model_copy(
+        update={"change": breakdown, "answer": breakdown.sentence, "answer_from_llm": False}
     )
 
 

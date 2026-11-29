@@ -43,6 +43,11 @@ right after it runs, so no personal value is ever in the state, the summary or t
 Row-level security (5.3): `run_sql` hands the context's `row_scope` to the executor, which sets it
 for the query's transaction; the database's policies then return only that user's rows.
 
+"Why did it change?" (7.2): with a `change` in the context, the same graph runs, but the SQL
+prompts get the breakdown's instructions added (prompts/change_analysis.py), and `check_result`
+sends a result of any other shape to one repair. The API then breaks the rows down
+(insights/change.py). Same validator, limits, row scope and masking as any question.
+
 Live trace (U2.1): `Pipeline.stream` reports each node starting and finishing. Validating and
 running stay one node, so the only hint from inside it is a signal that the query passed.
 
@@ -62,15 +67,17 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 
 from querymind.agent.events import VALIDATED_SIGNAL
+from querymind.agent.prompts.change_analysis import change_question
 from querymind.agent.rewriter import rewrite_question
 from querymind.agent.sanity import RETRY_CODES, check_result
-from querymind.agent.schemas import AnswerSummary, SqlAttempt, Turn
+from querymind.agent.schemas import AnswerSummary, SanityWarning, SqlAttempt, Turn
 from querymind.agent.sql_generator import generate_sql, repair_sql
 from querymind.agent.state import AgentContext, AgentState, require
 from querymind.agent.summarizer import fallback_answer, summarize
 from querymind.db.errors import QueryExecutionError, QueryTimeoutError
 from querymind.db.executor import execute_query
 from querymind.db.schema import estimate_tokens
+from querymind.insights.change import shape_problem
 from querymind.llm import LLMError
 from querymind.safety.errors import UnsafeSqlError
 from querymind.safety.pii import NO_MASK
@@ -162,11 +169,19 @@ def _generate_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentSta
     draft = generate_sql(
         runtime.context.llm,
         schema_text=state["schema_text"],
-        question=state["question"],
+        question=_sql_question(state, runtime),
         history=state.get("history", []),
         examples=state.get("examples", []),
     )
     return {"draft": draft}
+
+
+def _sql_question(state: AgentState, runtime: Runtime[AgentContext]) -> str:
+    """The question as the SQL prompts get it: for a "Why did it change?" run (7.2), with what
+    the breakdown needs added. The state keeps the question as the user saw it (history, audit)."""
+    change = runtime.context.change
+    question = state["question"]
+    return question if change is None else change_question(question, change)
 
 
 def _after_generate(state: AgentState) -> str:
@@ -238,9 +253,15 @@ def _after_run(state: AgentState, runtime: Runtime[AgentContext]) -> str:
 
 
 def _check_result(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
-    """Look for signs the result is wrong. Empty or duplicated rows get one repair."""
-    warnings = check_result(require(state.get("result"), "result"))
-    retryable = [w for w in warnings if w.code in RETRY_CODES]
+    """Look for signs the result is wrong. Empty or duplicated rows get one repair, and so does
+    a "Why did it change?" result that isn't shaped like the breakdown's columns (7.2)."""
+    result = require(state.get("result"), "result")
+    warnings = check_result(result)
+    change = runtime.context.change
+    problem = shape_problem(result) if change is not None else None
+    if problem is not None:
+        warnings = [*warnings, SanityWarning(code="change_shape", message=problem, detail=problem)]
+    retryable = [w for w in warnings if w.code in RETRY_CODES or w.code == "change_shape"]
     already_retried = any(a.error_kind == "suspicious" for a in state.get("attempts", []))
     # The query that just ran isn't an attempt yet: it would become one, so count it.
     if retryable and not already_retried and _tries_left(state, runtime, pending=1):
@@ -268,7 +289,7 @@ def _repair_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState
     draft = repair_sql(
         runtime.context.llm,
         schema_text=state.get("repair_schema_text") or state["schema_text"],
-        question=state["question"],
+        question=_sql_question(state, runtime),
         failed=state["attempts"],
         history=state.get("history", []),
         examples=state.get("examples", []),

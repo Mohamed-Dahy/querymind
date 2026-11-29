@@ -1,4 +1,4 @@
-"""The HTTP endpoints: POST /ask, POST /ask/stream and GET /health."""
+"""The HTTP endpoints: POST /ask, POST /ask/stream, POST /ask/change/stream and GET /health."""
 
 import logging
 import time
@@ -37,6 +37,7 @@ from querymind.api.schemas import (
     AskReply,
     AskRequest,
     AskResponse,
+    ChangeAskRequest,
     ClarificationResponse,
     ErrorEvent,
     ErrorResponse,
@@ -45,8 +46,10 @@ from querymind.api.schemas import (
     RefusalResponse,
     StreamEvent,
     reply_from,
+    with_breakdown,
 )
 from querymind.auth.tokens import AuthUser
+from querymind.insights.change import ChangeRequest
 from querymind.llm import LLMProvider
 from querymind.llm.workspace import WorkspaceLLMs
 from querymind.store.audit import AuditEntry, AuditStore
@@ -268,6 +271,76 @@ def ask_stream(
     audit log says `cancelled`).
     """
     # A plain `def`, as in `ask` above: FastAPI runs each step of this generator in a worker thread.
+    yield from _stream_answer(
+        request, user, pipeline, runs, store, audit, llms, pipelines, access, scopes, change=None
+    )
+
+
+@router.post(
+    "/ask/change/stream",
+    response_class=EventSourceResponse,
+    responses={
+        401: {"model": ErrorResponse, "description": "Not logged in"},
+        422: {"model": ErrorResponse, "description": "Invalid question or periods"},
+        429: {
+            "model": ErrorResponse,
+            "description": "Too many questions: wait Retry-After seconds",
+        },
+    },
+    tags=["questions"],
+    dependencies=[Depends(limit_questions)],  # a question like any other (5.6)
+)
+def ask_change_stream(
+    request: ChangeAskRequest,
+    user: CurrentUser,
+    pipeline: Annotated[StreamsAnswers, Depends(get_streaming_pipeline)],
+    runs: Annotated[OpenRuns, Depends(close_runs_when_the_response_ends)],
+    store: Annotated[ConversationStore | None, Depends(get_store)],
+    audit: Annotated[AuditStore | None, Depends(get_audit)],
+    llms: Annotated[WorkspaceLLMs | None, Depends(get_workspace_llms)],
+    pipelines: Annotated[PipelineRegistry | None, Depends(get_pipelines)],
+    access: TableAccess,
+    scopes: RowScopes,
+) -> Generator[StreamEvent]:
+    """ "Why did it change?" (7.2): a follow-up that splits an earlier answer's change between two
+    periods by 2-3 dimensions, streamed like `POST /ask/stream`.
+
+    Send the earlier answer's `conversation_id`, its measure and time column, and the two
+    periods. The `final` reply's `change` holds the breakdown (each dimension's biggest movers,
+    the best one first) and `answer` is its sentence. The SQL is validated and limited like any
+    question's. If the agent's rows can't be broken down, the reply is a plain answer with a
+    warning and `change` null.
+    """
+    yield from _stream_answer(
+        request,
+        user,
+        pipeline,
+        runs,
+        store,
+        audit,
+        llms,
+        pipelines,
+        access,
+        scopes,
+        change=request.change,
+    )
+
+
+def _stream_answer(
+    request: AskRequest,
+    user: AuthUser,
+    pipeline: StreamsAnswers,
+    runs: OpenRuns,
+    store: ConversationStore | None,
+    audit: AuditStore | None,
+    llms: WorkspaceLLMs | None,
+    pipelines: PipelineRegistry | None,
+    access: TableAccess,
+    scopes: RowScopes,
+    *,
+    change: ChangeRequest | None,
+) -> Generator[StreamEvent]:
+    """The body of both streaming routes: run, save, audit, reply; errors as an error event."""
     started = time.perf_counter()
     owner = owner_of(user)
     conversation_id = request.conversation_id or uuid4()
@@ -280,6 +353,9 @@ def ask_stream(
         chosen: StreamsAnswers = (
             pipeline if database is None else _own_database(pipelines, user, database, llm)
         )
+        # 7.2: only a "Why did it change?" run passes `change` (only the real Pipeline takes it;
+        # an ordinary question's call is the same as before 7.2).
+        extra: dict[str, Any] = {"change": change} if change is not None else {}
         run = chosen.stream(
             request.question,
             conversation_id=str(conversation_id),
@@ -287,12 +363,15 @@ def ask_stream(
             allowed_tables=allowed_tables(access, user, database),  # 5.2
             mask_pii=masks_pii(user),  # 5.4
             row_scope=row_scope_of(scopes, user),  # 5.3
+            **extra,
         )
         runs.append(run)
         trace: list[AgentEvent] = []
         for event in run:
             if isinstance(event, Finished):
-                response = reply_from(event.reply, conversation_id=conversation_id)
+                response = with_breakdown(
+                    reply_from(event.reply, conversation_id=conversation_id), change
+                )
                 # Saved before the answer goes out, so a reload right after it finds the turn.
                 _save(store, conversation_id, owner, response, trace, database=database)
                 line = audit_trail.for_reply(

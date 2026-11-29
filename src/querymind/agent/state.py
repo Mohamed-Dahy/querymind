@@ -39,6 +39,7 @@ from querymind.agent.schemas import (
 )
 from querymind.config import Settings
 from querymind.db.executor import QueryResult
+from querymind.insights.change import ChangeRequest
 from querymind.llm import LLMProvider
 from querymind.safety.pii import PiiGuard
 from querymind.safety.row_scope import RowScope
@@ -149,3 +150,6 @@ class AgentContext:
     pii_guard: PiiGuard | None = None
     # 5.3: the rows this user may see, handed to the database with every query (None = every row).
     row_scope: RowScope = None
+    # 7.2: a "Why did it change?" run: the SQL must return the breakdown's 4 columns (the
+    # prompt adds how, check_result repairs another shape). None: an ordinary question.
+    change: ChangeRequest | None = None

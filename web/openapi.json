@@ -283,6 +283,17 @@
             "title": "Attempts",
             "type": "array"
           },
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChangeBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "\"Why did it change?\" (7.2, POST /ask/change/stream): the breakdown, its sentence is `answer`. Null on every other answer"
+          },
           "chart": {
             "anyOf": [
               {
@@ -984,6 +995,175 @@
         "title": "CatalogTable",
         "type": "object"
       },
+      "ChangeAskRequest": {
+        "additionalProperties": false,
+        "description": "\"Why did it change?\" (7.2): a follow-up on an earlier answer, with what to explain.",
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/ChangeRequest"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Ask one of the workspace's own databases (GET /connections). Leave it out for the demo database. A follow-up stays on its conversation's database.",
+            "title": "Connection Id"
+          },
+          "conversation_id": {
+            "description": "The conversation of the earlier answer: its SQL defines the measure",
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "question": {
+            "description": "A question about the data, in plain language",
+            "examples": [
+              "Which 5 products are the most expensive?"
+            ],
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "conversation_id",
+          "change"
+        ],
+        "title": "ChangeAskRequest",
+        "type": "object"
+      },
+      "ChangeBreakdown": {
+        "description": "The whole explanation: totals, each dimension's movers, and one sentence.",
+        "properties": {
+          "after_label": {
+            "title": "After Label",
+            "type": "string"
+          },
+          "before_label": {
+            "title": "Before Label",
+            "type": "string"
+          },
+          "dimensions": {
+            "description": "The one that explains it best first",
+            "items": {
+              "$ref": "#/components/schemas/DimensionBreakdown"
+            },
+            "title": "Dimensions",
+            "type": "array"
+          },
+          "measure": {
+            "title": "Measure",
+            "type": "string"
+          },
+          "percent_change": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null when the earlier total was 0",
+            "title": "Percent Change"
+          },
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          },
+          "total_after": {
+            "title": "Total After",
+            "type": "number"
+          },
+          "total_before": {
+            "title": "Total Before",
+            "type": "number"
+          },
+          "total_change": {
+            "title": "Total Change",
+            "type": "number"
+          }
+        },
+        "required": [
+          "measure",
+          "before_label",
+          "after_label",
+          "total_before",
+          "total_after",
+          "total_change",
+          "percent_change",
+          "dimensions",
+          "sentence"
+        ],
+        "title": "ChangeBreakdown",
+        "type": "object"
+      },
+      "ChangeRequest": {
+        "additionalProperties": false,
+        "description": "What to explain: a measure between two values of a time column of an earlier answer.",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "description": "The later period, as the time column held it",
+            "title": "After"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "description": "The earlier period, as the time column held it",
+            "title": "Before"
+          },
+          "measure": {
+            "description": "The number column, e.g. sales",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Measure",
+            "type": "string"
+          },
+          "period_column": {
+            "description": "The time column, e.g. order_month",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Period Column",
+            "type": "string"
+          }
+        },
+        "required": [
+          "measure",
+          "period_column",
+          "before",
+          "after"
+        ],
+        "title": "ChangeRequest",
+        "type": "object"
+      },
       "ChartSpec": {
         "description": "The chart for a result, as column positions; `kind=\"none\"` + `reason` when none fits.",
         "properties": {
@@ -1230,6 +1410,49 @@
           "created_at"
         ],
         "title": "ConnectionInfo",
+        "type": "object"
+      },
+      "Contributor": {
+        "description": "One value of a dimension, and how much of the change it explains.",
+        "properties": {
+          "after": {
+            "title": "After",
+            "type": "number"
+          },
+          "before": {
+            "title": "Before",
+            "type": "number"
+          },
+          "change": {
+            "description": "after - before",
+            "title": "Change",
+            "type": "number"
+          },
+          "share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "change / the total change, e.g. 0.72; null when the total didn't change",
+            "title": "Share"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "before",
+          "after",
+          "change",
+          "share"
+        ],
+        "title": "Contributor",
         "type": "object"
       },
       "ConversationDetail": {
@@ -1486,6 +1709,41 @@
           }
         },
         "title": "DictionaryTable",
+        "type": "object"
+      },
+      "DimensionBreakdown": {
+        "properties": {
+          "contributors": {
+            "description": "The biggest movers first",
+            "items": {
+              "$ref": "#/components/schemas/Contributor"
+            },
+            "title": "Contributors",
+            "type": "array"
+          },
+          "dimension": {
+            "title": "Dimension",
+            "type": "string"
+          },
+          "top_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The biggest mover's share: how concentrated",
+            "title": "Top Share"
+          }
+        },
+        "required": [
+          "dimension",
+          "top_share",
+          "contributors"
+        ],
+        "title": "DimensionBreakdown",
         "type": "object"
       },
       "ErrorEvent": {
@@ -5135,6 +5393,142 @@
           }
         ],
         "summary": "Ask",
+        "tags": [
+          "questions"
+        ]
+      }
+    },
+    "/ask/change/stream": {
+      "post": {
+        "description": "\"Why did it change?\" (7.2): a follow-up that splits an earlier answer's change between two\nperiods by 2-3 dimensions, streamed like `POST /ask/stream`.\n\nSend the earlier answer's `conversation_id`, its measure and time column, and the two\nperiods. The `final` reply's `change` holds the breakdown (each dimension's biggest movers,\nthe best one first) and `answer` is its sentence. The SQL is validated and limited like any\nquestion's. If the agent's rows can't be broken down, the reply is a plain answer with a\nwarning and `change` null.",
+        "operationId": "ask_change_stream_ask_change_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeAskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "properties": {
+                    "data": {
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "discriminator": {
+                          "mapping": {
+                            "attempt_failed": "#/components/schemas/AttemptFailedEvent",
+                            "checked": "#/components/schemas/CheckedEvent",
+                            "error": "#/components/schemas/ErrorEvent",
+                            "examples": "#/components/schemas/ExamplesEvent",
+                            "final": "#/components/schemas/FinalEvent",
+                            "rewrite": "#/components/schemas/RewriteEvent",
+                            "schema": "#/components/schemas/SchemaEvent",
+                            "sql": "#/components/schemas/SqlEvent",
+                            "step": "#/components/schemas/StepEvent",
+                            "validated": "#/components/schemas/ValidatedEvent"
+                          },
+                          "propertyName": "type"
+                        },
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/StepEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/SchemaEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/RewriteEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/ExamplesEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/SqlEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/ValidatedEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/AttemptFailedEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/CheckedEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/FinalEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/ErrorEvent"
+                          }
+                        ],
+                        "title": "Streamitem Ask Change Stream Ask Change Stream Post"
+                      },
+                      "type": "string"
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "422": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid question or periods"
+          },
+          "429": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many questions: wait Retry-After seconds"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Ask Change Stream",
         "tags": [
           "questions"
         ]

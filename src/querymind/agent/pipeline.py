@@ -77,6 +77,7 @@ from querymind.db.connection import connect_readonly
 from querymind.db.errors import DatabaseUnavailableError, QueryExecutionError, QueryTimeoutError
 from querymind.db.executor import QueryResult, execute_query
 from querymind.db.schema import SchemaInfo, read_row_counts, read_schema
+from querymind.insights.change import ChangeRequest
 from querymind.llm import LLMProvider
 from querymind.llm.embeddings import EmbeddingProvider
 from querymind.llm.prices import Prices, cost_usd, known_prices
@@ -190,6 +191,7 @@ class Pipeline:
         allowed_tables: frozenset[str] | None = None,
         mask_pii: bool = False,
         row_scope: RowScope = None,
+        change: ChangeRequest | None = None,
     ) -> AgentReply:
         """Answer one question, or ask back when it's ambiguous, or refuse a change request.
 
@@ -211,6 +213,10 @@ class Pipeline:
         `row_scope` (5.3): the rows this user may see (None = every row), for the database's
         row-level security.
 
+        `change` (7.2): a "Why did it change?" follow-up. The SQL must return the breakdown's
+        rows (insights/change.py); there is no LLM summary (the breakdown's own sentence is the
+        answer, written by the API).
+
         Raises:
             ValueError: the question is empty.
             NoPermittedTablesError: `allowed_tables` leaves no table of this database.
@@ -227,6 +233,7 @@ class Pipeline:
             allowed_tables=allowed_tables,
             mask_pii=mask_pii,
             row_scope=row_scope,
+            change=change,
         )
         with closing(run) as events:
             for event in events:
@@ -244,6 +251,7 @@ class Pipeline:
         allowed_tables: frozenset[str] | None = None,
         mask_pii: bool = False,
         row_scope: RowScope = None,
+        change: ChangeRequest | None = None,
     ) -> Generator[AgentEvent | Finished]:
         """The same run as `ask()`, reporting as it goes. The last item is `Finished(reply)`.
 
@@ -277,10 +285,12 @@ class Pipeline:
                     llm=MeteredLLM(llm, meter),
                     settings=self._settings,
                     connect=self._connect,
-                    summarize_answer=summarize_answer,
+                    # 7.2: a breakdown's answer is its own sentence, not an LLM summary.
+                    summarize_answer=summarize_answer and change is None,
                     retriever=retriever,
                     pii_guard=guard,
                     row_scope=row_scope,
+                    change=change,
                 )
                 trace = TraceBuilder(total_tables=len(catalog.schema.table_names))
                 # Three views of the same run. "values": the whole state after each node; keeping

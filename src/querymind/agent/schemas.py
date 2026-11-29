@@ -102,7 +102,8 @@ class SanityWarning(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    code: Literal["empty", "duplicate_rows", "negative_total", "absurd_magnitude"]
+    # change_shape (7.2): a "Why did it change?" result without the breakdown's 4 columns.
+    code: Literal["empty", "duplicate_rows", "negative_total", "absurd_magnitude", "change_shape"]
     message: str  # for people: shown under the answer
     detail: str  # for the LLM: what to check when it repairs the query
 
