@@ -9,7 +9,14 @@ import pytest
 from pydantic import JsonValue
 
 from querymind.db.executor import ColumnKind, QueryResult, kind_of
-from querymind.insights.charts import MAX_BARS, MAX_PARTS, ChartSpec, guess_kinds, pick_chart
+from querymind.insights.charts import (
+    MAX_BARS,
+    MAX_PARTS,
+    ChartSpec,
+    guess_kinds,
+    line_points,
+    pick_chart,
+)
 
 
 def result(
@@ -118,3 +125,20 @@ def test_guessing_needs_every_value_to_agree_and_ignores_nulls() -> None:
 )
 def test_postgres_type_ids_map_to_kinds(oid: int, kind: str) -> None:
     assert kind_of(oid) == kind
+
+
+def test_line_points_are_sorted_by_time_not_by_row_order() -> None:
+    # Months as numbers sort as numbers (9 before 10); a NULL or hidden value becomes None.
+    rows: list[list[Any]] = [[10, 100], [9, "***"], [1, 10], [2, None], [None, 5]]
+    fresh = result(["month", "sales"], rows, kinds=["number", "number"])
+
+    points = line_points(fresh, ChartSpec(kind="line", x=0, series=[1]), 1)
+
+    assert points == [(1, 10.0), (2, None), (9, None), (10, 100.0)]
+
+
+def test_line_points_of_iso_dates_and_of_a_chart_that_is_not_a_line() -> None:
+    fresh = result(["day", "n"], [["1997-02-01", 2], ["1997-01-01", 1]])
+
+    assert line_points(fresh, pick_chart(fresh), 1) == [("1997-01-01", 1.0), ("1997-02-01", 2.0)]
+    assert line_points(fresh, ChartSpec(kind="none"), 1) == []

@@ -173,7 +173,7 @@ def _totals(
 def describe(breakdown: ChangeBreakdown) -> str:
     """One plain sentence, written from the numbers (never by an LLM)."""
     period = f"from {breakdown.before_label} to {breakdown.after_label}"
-    totals = f"({_fmt(breakdown.total_before)} → {_fmt(breakdown.total_after)})"
+    totals = f"({format_number(breakdown.total_before)} → {format_number(breakdown.total_after)})"
     if not breakdown.dimensions:
         return f"There were no rows to compare {period}."
     if breakdown.total_change == 0:
@@ -183,7 +183,7 @@ def describe(breakdown: ChangeBreakdown) -> str:
     size = (
         f"by {abs(breakdown.percent_change):.0%}"
         if breakdown.percent_change is not None
-        else f"by {_fmt(abs(breakdown.total_change))}"
+        else f"by {format_number(abs(breakdown.total_change))}"
     )
     first = f"{breakdown.measure} {went} {size} {totals} {period}."
     best = breakdown.dimensions[0]
@@ -196,14 +196,14 @@ def describe(breakdown: ChangeBreakdown) -> str:
     )
 
 
-def _fmt(value: float) -> str:
+def format_number(value: float) -> str:
     """1234.5 → "1,234.5"; 1000.0 → "1,000"."""
     text = f"{value:,.2f}".rstrip("0").rstrip(".")
     return "0" if text in ("-0", "") else text
 
 
 def _signed(value: float) -> str:
-    return f"+{_fmt(value)}" if value > 0 else f"-{_fmt(-value)}"
+    return f"+{format_number(value)}" if value > 0 else f"-{format_number(-value)}"
 
 
 def _text(value: JsonValue) -> str:

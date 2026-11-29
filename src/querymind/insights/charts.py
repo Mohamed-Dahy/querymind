@@ -97,6 +97,35 @@ def pick_chart(result: QueryResult) -> ChartSpec:
     return _none("No chart fits these columns; the table shows them all.")
 
 
+Point = tuple[JsonValue, float | None]
+
+
+def line_points(result: QueryResult, spec: ChartSpec, series: int) -> list[Point]:
+    """One line's points, oldest first: (time value, number or None).
+
+    The order is made here, not trusted from the SQL (rows come in any order without ORDER BY).
+    Rows with no time value are left out; a value that isn't a number (NULL, or "***" for a
+    hidden column) becomes None, so the maths can skip it."""
+    if spec.kind != "line" or spec.x is None:
+        return []
+    x = spec.x
+    points = [(row[x], as_number(row[series])) for row in result.rows if row[x] is not None]
+    return sorted(points, key=lambda point: _order(point[0]))
+
+
+def as_number(value: object) -> float | None:
+    """A number as a float; anything else (NULL, text, "***", a bool) as None."""
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def _order(value: JsonValue) -> tuple[int, float, str]:
+    # Years and months are numbers (sorted as numbers: 9 before 10); dates are ISO text, which
+    # sorts in time order as text.
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return (0, float(value), "")
+    return (1, 0.0, str(value))
+
+
 def _stacked(
     rows: Sequence[Sequence[JsonValue]], first: int, second: int, number: int
 ) -> ChartSpec:
