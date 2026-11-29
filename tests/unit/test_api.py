@@ -127,6 +127,15 @@ def test_ask_returns_answer_sql_and_rows() -> None:
         "sql_attempts": 1,
         "duration_ms": None,
         "usage": USAGE_JSON,  # 5.8b: which model, whose key, tokens, cost
+        # 7.1: the server's chart choice (one number: none, and why).
+        "chart": {
+            "kind": "none",
+            "x": None,
+            "series": [],
+            "stack": None,
+            "reason": "One row: the number says it all.",
+        },
+        "change": None,  # 7.2: only a "Why did it change?" answer has a breakdown
     }
     assert pipeline.questions == ["How many customers are there?"]  # whitespace stripped
 

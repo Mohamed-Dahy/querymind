@@ -67,7 +67,17 @@ export function answerWithRows(count: number): AskResponse {
     `Category ${index + 1}`,
     index % 50 === 49 ? null : ((index * 7919) % 100_000) + 0.25,
   ])
-  return { ...answer, rows, row_count: count, truncated: count >= 1000 }
+  // The chart the server would choose for these rows (insights/charts.py): a bar chart up to 30
+  // rows, none past that (too many bars), so the table opens first.
+  const chart =
+    count > 30
+      ? {
+          kind: 'none' as const,
+          series: [],
+          reason: 'More than 30 bars would be too many to read.',
+        }
+      : answer.chart
+  return { ...answer, rows, row_count: count, truncated: count >= 1000, chart }
 }
 
 // The version comes from the exported schema, so it changes with the API's.

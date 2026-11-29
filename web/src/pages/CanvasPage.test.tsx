@@ -104,7 +104,7 @@ describe('CanvasPage', () => {
     expect(terms[0]?.nextElementSibling).toHaveTextContent('Northwind + Chinook')
 
     // The box comes before the examples in the page, so Tab reaches it first (keyboard order
-    // matches what you see), and Ask is the next stop before the first example.
+    // matches what you see); then Ask and "Build a board" (7.3), before the first example.
     const firstExample = screen.getByRole('button', { name: 'How many customers are there?' })
     expect(
       box.compareDocumentPosition(firstExample) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -112,6 +112,8 @@ describe('CanvasPage', () => {
     box.focus()
     await user.tab()
     expect(screen.getByRole('button', { name: 'Ask' })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Build a board' })).toHaveFocus()
     await user.tab()
     expect(firstExample).toHaveFocus()
   })
