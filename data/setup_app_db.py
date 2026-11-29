@@ -55,6 +55,11 @@ AUDIT_ACTIONS = (
     "role_changed",
     "member_removed",
     "workspace_switched",
+    # 8.1-8.3: watches saved and deleted, each scheduled run, an email address checked.
+    "watch_saved",
+    "watch_deleted",
+    "watch_ran",
+    "email_checked",
 )
 _ACTIONS_SQL = ", ".join(f"'{action}'" for action in AUDIT_ACTIONS)
 APP_STATEMENT_TIMEOUT = "5s"  # these are small queries: anything slower is a bug
@@ -322,6 +327,59 @@ TABLES = (
     f"""
     CREATE INDEX IF NOT EXISTS conversations_per_user
         ON {SCHEMA}.conversations (user_id, pinned DESC, updated_at DESC)
+    """,
+    # --- Watches (8.1): an answer's checked SQL, re-run on a schedule (scheduler/runner.py). ---
+    # Deleting a saved database deletes its watches (they can't run without it). `schedule` is a
+    # scheduler/schedule.py Schedule; `next_run_at` is in UTC.
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.watches (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id uuid NOT NULL REFERENCES {SCHEMA}.users (id) ON DELETE CASCADE,
+        workspace_id uuid NOT NULL REFERENCES {SCHEMA}.workspaces (id) ON DELETE CASCADE,
+        connection_id uuid REFERENCES {SCHEMA}.connections (id) ON DELETE CASCADE,
+        kind text NOT NULL CHECK (kind IN ('alert', 'report')),
+        name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 100),
+        question text NOT NULL,
+        sql text NOT NULL,
+        schedule jsonb NOT NULL CHECK (jsonb_typeof(schedule) = 'object'),
+        email boolean NOT NULL DEFAULT false,
+        next_run_at timestamptz NOT NULL,
+        last_run_at timestamptz,
+        last_status text CHECK (char_length(last_status) <= 300),
+        last_value double precision,
+        failures integer NOT NULL DEFAULT 0 CHECK (failures >= 0),
+        paused_reason text CHECK (char_length(paused_reason) <= 300),
+        created_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    # What the scheduler's loop asks every minute: the due watches that aren't paused.
+    f"""
+    CREATE INDEX IF NOT EXISTS watches_due
+        ON {SCHEMA}.watches (next_run_at) WHERE paused_reason IS NULL
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS watches_per_user
+        ON {SCHEMA}.watches (user_id, workspace_id, created_at)
+    """,
+    # The alerts inbox: words and a few numbers, never rows (they may hold personal data).
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.inbox (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        watch_id uuid NOT NULL REFERENCES {SCHEMA}.watches (id) ON DELETE CASCADE,
+        user_id uuid NOT NULL REFERENCES {SCHEMA}.users (id) ON DELETE CASCADE,
+        workspace_id uuid NOT NULL REFERENCES {SCHEMA}.workspaces (id) ON DELETE CASCADE,
+        kind text NOT NULL CHECK (kind IN ('anomaly', 'report', 'paused')),
+        title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 200),
+        body text NOT NULL CHECK (char_length(body) <= 2000),
+        numbers jsonb NOT NULL DEFAULT '{{}}'
+            CHECK (jsonb_typeof(numbers) = 'object' AND NOT numbers ? 'rows'),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        read_at timestamptz
+    )
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS inbox_per_user
+        ON {SCHEMA}.inbox (user_id, workspace_id, created_at DESC)
     """,
 )
 

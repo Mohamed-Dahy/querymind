@@ -1022,7 +1022,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "ask" | "rerun" | "signup" | "login" | "login_failed" | "logout" | "llm_key_saved" | "llm_key_deleted" | "llm_key_refused" | "connection_saved" | "connection_tested" | "connection_refused" | "connection_deleted" | "onboarding_started" | "dictionary_edited" | "table_access_changed" | "row_scope_changed" | "member_added" | "role_changed" | "member_removed" | "workspace_switched";
+            action: "ask" | "rerun" | "signup" | "login" | "login_failed" | "logout" | "llm_key_saved" | "llm_key_deleted" | "llm_key_refused" | "connection_saved" | "connection_tested" | "connection_refused" | "connection_deleted" | "onboarding_started" | "dictionary_edited" | "table_access_changed" | "row_scope_changed" | "member_added" | "role_changed" | "member_removed" | "workspace_switched" | "watch_saved" | "watch_deleted" | "watch_ran" | "email_checked";
             /**
              * At
              * Format: date-time
@@ -2787,7 +2787,7 @@ export interface operations {
     audit_log_admin_audit_get: {
         parameters: {
             query?: {
-                action?: ("ask" | "rerun" | "signup" | "login" | "login_failed" | "logout" | "llm_key_saved" | "llm_key_deleted" | "llm_key_refused" | "connection_saved" | "connection_tested" | "connection_refused" | "connection_deleted" | "onboarding_started" | "dictionary_edited" | "table_access_changed" | "row_scope_changed" | "member_added" | "role_changed" | "member_removed" | "workspace_switched") | null;
+                action?: ("ask" | "rerun" | "signup" | "login" | "login_failed" | "logout" | "llm_key_saved" | "llm_key_deleted" | "llm_key_refused" | "connection_saved" | "connection_tested" | "connection_refused" | "connection_deleted" | "onboarding_started" | "dictionary_edited" | "table_access_changed" | "row_scope_changed" | "member_added" | "role_changed" | "member_removed" | "workspace_switched" | "watch_saved" | "watch_deleted" | "watch_ran" | "email_checked") | null;
                 outcome?: string | null;
                 email?: string | null;
                 /** @description Find in questions and SQL */

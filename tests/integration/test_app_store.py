@@ -49,6 +49,8 @@ APP_TABLES = (
     "secrets",  # 5.7: encrypted, but the agent must not even see the tokens
     "llm_keys",  # 5.8
     "connections",  # 5.9
+    "watches",  # 8.1: holds SQL and schedules
+    "inbox",  # 8.1
 )
 REPLY = {
     "kind": "answer",

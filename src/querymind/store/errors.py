@@ -68,3 +68,11 @@ class AlreadyMemberError(StoreError):
 
 class LastAdminError(StoreError):
     """The change would leave the workspace with no admin (5.12). Safe to show."""
+
+
+class WatchNotFoundError(StoreError):
+    """This user has no watch (or inbox item) with that id (8.1). Safe to show."""
+
+
+class WatchLimitError(StoreError):
+    """The user already has the most watches allowed (8.1). Safe to show."""

@@ -1976,6 +1976,7 @@ dependencies = [
     { name = "pyjwt" },
     { name = "pyyaml" },
     { name = "sqlglot" },
+    { name = "tzdata" },
     { name = "uvicorn" },
 ]
 
@@ -2012,6 +2013,7 @@ requires-dist = [
     { name = "pyjwt", specifier = ">=2.15.1" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "sqlglot", specifier = ">=30.23.0" },
+    { name = "tzdata", specifier = ">=2026.5" },
     { name = "uvicorn", specifier = ">=0.54.0" },
 ]
 

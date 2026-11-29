@@ -53,6 +53,10 @@ Action = Literal[
     "role_changed",
     "member_removed",
     "workspace_switched",
+    "watch_saved",  # 8.1
+    "watch_deleted",
+    "watch_ran",  # one line per scheduled run (CLAUDE.md §8.7)
+    "email_checked",  # 8.3
 ]
 
 _COLUMNS = """

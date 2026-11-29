@@ -24,6 +24,10 @@ export const ACTION_LABELS = {
   role_changed: 'Role changed',
   member_removed: 'Member removed',
   workspace_switched: 'Workspace switched',
+  watch_saved: 'Watch saved',
+  watch_deleted: 'Watch removed',
+  watch_ran: 'Scheduled run',
+  email_checked: 'Email checked',
 } as const satisfies Record<AuditAction, string>
 
 export const ACTIONS = Object.keys(ACTION_LABELS) as AuditAction[]

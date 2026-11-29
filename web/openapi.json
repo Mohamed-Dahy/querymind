@@ -577,7 +577,11 @@
               "member_added",
               "role_changed",
               "member_removed",
-              "workspace_switched"
+              "workspace_switched",
+              "watch_saved",
+              "watch_deleted",
+              "watch_ran",
+              "email_checked"
             ],
             "title": "Action",
             "type": "string"
@@ -4621,7 +4625,11 @@
                     "member_added",
                     "role_changed",
                     "member_removed",
-                    "workspace_switched"
+                    "workspace_switched",
+                    "watch_saved",
+                    "watch_deleted",
+                    "watch_ran",
+                    "email_checked"
                   ],
                   "type": "string"
                 },
