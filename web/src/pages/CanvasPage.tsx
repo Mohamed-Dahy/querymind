@@ -7,6 +7,7 @@ import { ApiError } from '@/api/client'
 import { chooseDatabase } from '@/api/database'
 import { getConversation } from '@/api/conversations'
 import { errorTitle } from '@/api/errors'
+import { BoardView } from '@/canvas/BoardView'
 import { Cell } from '@/canvas/Cell'
 import { Composer, type ComposerHandle } from '@/canvas/Composer'
 import { ConsoleStatus } from '@/canvas/ConsoleStatus'
@@ -15,7 +16,7 @@ import { EmptyCanvas } from '@/canvas/EmptyCanvas'
 import { FirstRunHint } from '@/canvas/FirstRunHint'
 import { NEW_CONVERSATION, type Cell as CellData } from '@/canvas/state'
 import { railFrom, repairAnnouncement } from '@/canvas/trace'
-import { useConversation, type DraftState } from '@/canvas/useConversation'
+import { useBuildBoard, useConversation, type DraftState } from '@/canvas/useConversation'
 import { formatWait } from '@/canvas/wait'
 import { Button } from '@/components/ui/button'
 import { DatabaseSwitcher } from '@/layout/DatabaseSwitcher'
@@ -67,7 +68,10 @@ function Canvas({ conversationId }: { conversationId: string | undefined }) {
   const { conversation, busy, ask, retry, stop, load, applyRerun } = useConversation(
     conversationId ?? NEW_CONVERSATION,
   )
-  const { cells } = conversation
+  const { cells, board } = conversation
+  // The cells shown as a list: on a board (7.3), only those that aren't its cards.
+  const listed = board === undefined ? cells : cells.filter(({ id }) => !board.cellIds.includes(id))
+  const buildBoard = useBuildBoard()
   const composer = useRef<ComposerHandle>(null)
   const followUpNoteId = useId()
 
@@ -132,7 +136,8 @@ function Canvas({ conversationId }: { conversationId: string | undefined }) {
   // The home console (U9.3, ADR 027): a new conversation with nothing asked yet. Not a saved one
   // that is still loading or failed to load: that keeps the canvas layout, so the box doesn't jump
   // from the middle to the bottom bar when its cells arrive.
-  const home = conversationId === undefined && cells.length === 0
+  // A board being planned (7.3) has no cells yet, but it is no longer the empty home.
+  const home = conversationId === undefined && cells.length === 0 && board === undefined
   const ownDatabase = database.id === null ? null : database.name
 
   return (
@@ -164,8 +169,12 @@ function Canvas({ conversationId }: { conversationId: string | undefined }) {
           </div>
         )
       ) : (
-        <div className="mt-8 flex-1">
-          {cells.length === 0 && saved.isFetching ? (
+        <div className="mt-8 flex-1 space-y-8">
+          {/* A dashboard from one sentence (7.3): its questions as cards; any later follow-up
+              below it as an ordinary cell. */}
+          {board !== undefined && <BoardView board={board} cells={cells} />}
+          {board !== undefined && listed.length === 0 ? null : cells.length === 0 &&
+            saved.isFetching ? (
             <div aria-hidden="true" className="space-y-3">
               <Skeleton className="h-24 w-full motion-reduce:animate-none" />
               <Skeleton className="h-24 w-full motion-reduce:animate-none" />
@@ -185,12 +194,12 @@ function Canvas({ conversationId }: { conversationId: string | undefined }) {
             // above the docked bar (about 110 px, 150 with a follow-up note) instead of behind it.
             <ConversationDatabase value={connectionId ?? database.id}>
               <ol aria-label="Questions and answers" className="space-y-4 [&_*]:scroll-mb-56">
-                {cells.map((cell, index) => (
-                  <li key={cell.id} ref={index === cells.length - 1 ? lastCell : undefined}>
+                {listed.map((cell) => (
+                  <li key={cell.id} ref={cell === cells.at(-1) ? lastCell : undefined}>
                     <Cell
                       cell={cell}
-                      index={index}
-                      first={index === 0}
+                      index={cells.indexOf(cell)}
+                      first={cells.indexOf(cell) === 0}
                       parentQuestion={cells.find(({ id }) => id === cell.parentId)?.question}
                       busy={busy}
                       onAsk={ask}
@@ -284,6 +293,7 @@ function Canvas({ conversationId }: { conversationId: string | undefined }) {
               setFollowingUpId(null)
             }}
             busy={busy}
+            onBoard={home ? buildBoard : undefined}
           />
         </div>
       </div>

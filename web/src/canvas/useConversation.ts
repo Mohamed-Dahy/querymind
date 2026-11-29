@@ -19,6 +19,8 @@ export type CanvasContextValue = {
   askNew: (question: string) => void
   /** Starts over at an empty `/`, with this question in the composer, not sent. */
   draftNew: (question: string) => void
+  /** Starts over with a dashboard from one sentence (7.3): planned, then each question asked. */
+  buildBoard: (request: string) => void
   /** Puts a saved conversation on the canvas, if nothing is there yet. */
   load: (conversation: ConversationDetail) => void
   /** Fresh rows for a saved cell. */
@@ -77,6 +79,11 @@ export function useHistoryActions() {
 /** Opens a new conversation with this question in the composer. Spends nothing until it's sent. */
 export function useDraftNew(): (question: string) => void {
   return useCanvas().draftNew
+}
+
+/** Builds a dashboard from one sentence (7.3) in a new conversation. */
+export function useBuildBoard(): (request: string) => void {
+  return useCanvas().buildBoard
 }
 
 /** Starts over at an empty `/`. The old conversation stays at its own URL. */

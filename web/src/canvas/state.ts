@@ -58,11 +58,31 @@ export type SavedInfo = {
 }
 
 /**
+ * A dashboard from one sentence (7.3, U7.7c): planned by the API, then its questions are asked one
+ * after another in this conversation. `cellIds[i]` is the cell of `questions[i]`, once asked.
+ * `stopped`: a question failed (a limit, say), so the rest weren't asked; `error` says why.
+ */
+export type Board = {
+  request: string
+  status: 'planning' | 'asking' | 'done' | 'stopped' | 'failed'
+  title?: string
+  questions: string[]
+  cellIds: string[]
+  error?: CellError
+}
+
+/**
  * `id` is null until the server's first reply gives the conversation one. `connectionId`: the
  * database it is about (null = the demo; U7.1b), set by its first question or its saved copy;
  * undefined until known. Follow-ups always go to it: the API keeps a conversation on its database.
+ * `board`: set when this conversation is a dashboard (7.3).
  */
-export type Conversation = { id: string | null; cells: Cell[]; connectionId?: DatabaseId }
+export type Conversation = {
+  id: string | null
+  cells: Cell[]
+  connectionId?: DatabaseId
+  board?: Board
+}
 
 export type ConversationAction =
   | {
@@ -80,6 +100,11 @@ export type ConversationAction =
   | { type: 'failed'; cellId: string; error: CellError }
   | { type: 'retried'; cellId: string }
   | { type: 'rerun'; cellId: string; result: RerunResult }
+  // A dashboard (7.3): started, planned, one of its questions asked, ended.
+  | { type: 'boardStarted'; request: string }
+  | { type: 'boardPlanned'; title: string; questions: string[] }
+  | { type: 'boardAsked'; cellId: string }
+  | { type: 'boardEnded'; status: 'done' | 'stopped' | 'failed'; error?: CellError }
 
 /** One conversation's next state. An action for a cell that can't take it changes nothing. */
 export function conversationReducer(state: Conversation, action: ConversationAction): Conversation {
@@ -146,6 +171,36 @@ export function conversationReducer(state: Conversation, action: ConversationAct
           saved: { ...cell.saved, freshAt },
         }
       })
+    case 'boardStarted':
+      return {
+        ...state,
+        board: { request: action.request, status: 'planning', questions: [], cellIds: [] },
+      }
+    case 'boardPlanned':
+      if (state.board === undefined) return state
+      return {
+        ...state,
+        board: {
+          ...state.board,
+          status: 'asking',
+          title: action.title,
+          questions: action.questions,
+        },
+      }
+    case 'boardAsked':
+      if (state.board === undefined) return state
+      return {
+        ...state,
+        board: { ...state.board, cellIds: [...state.board.cellIds, action.cellId] },
+      }
+    case 'boardEnded': {
+      if (state.board === undefined) return state
+      const { error } = action
+      return {
+        ...state,
+        board: { ...state.board, status: action.status, ...(error !== undefined && { error }) },
+      }
+    }
     case 'retried':
       // Same cell, same place on the canvas: it runs again instead of a new cell being added.
       return updateCell(state, action.cellId, 'failed', (cell) => {

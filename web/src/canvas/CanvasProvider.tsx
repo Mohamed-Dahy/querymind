@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } f
 import { useLocation, useNavigate } from 'react-router'
 
 import { ApiError, type AskRequest } from '@/api/client'
+import { planBoard } from '@/api/boards'
 import { CONVERSATIONS_KEY, type ConversationDetail, type RerunResult } from '@/api/conversations'
 import {
   askStream,
@@ -25,6 +26,12 @@ import { CanvasContext, type CanvasContextValue, type DraftState } from './useCo
 
 // Cell ids only need to be unique on this page load (crypto.randomUUID needs HTTPS off localhost).
 let lastCellId = 0
+
+/** How one question ended, for a caller that asks several in a row (a board, 7.3). */
+type SendOutcome =
+  | { ok: true; conversationId: string }
+  | { ok: false; error: CellError }
+  | { ok: false; cancelled: true }
 
 const STOPPED: CellError = {
   code: 'stopped',
@@ -104,7 +111,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
         connectionId,
         change,
       }: { fresh?: boolean; connectionId?: DatabaseId; change?: ChangeRequest | undefined } = {},
-    ) => {
+    ): Promise<SendOutcome> => {
       // The id comes from the conversation, not the URL: a follow-up typed at `/` right after the
       // first answer must continue that conversation. `fresh`: it was only just reset, which
       // `latest` hasn't seen yet, so `new` could still lead to the old conversation.
@@ -147,15 +154,13 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
         if (conversationId === null && latest.current.pathname === '/') {
           void navigate(`/c/${reply.conversation_id}`, { replace: true, state: KEEP_FOCUS })
         }
+        return { ok: true, conversationId: reply.conversation_id }
       } catch (error) {
         // Cancelled by "New conversation": its cell is gone, so there is nothing to report.
-        if (controller.signal.aborted && !run.stopped) return
-        dispatch({
-          key: target,
-          type: 'failed',
-          cellId,
-          error: run.stopped ? STOPPED : cellError(error),
-        })
+        if (controller.signal.aborted && !run.stopped) return { ok: false, cancelled: true }
+        const failure = run.stopped ? STOPPED : cellError(error)
+        dispatch({ key: target, type: 'failed', cellId, error: failure })
+        return { ok: false, error: failure }
       } finally {
         running.current.delete(cellId)
       }
@@ -192,6 +197,55 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
     [navigate],
   )
 
+  // A dashboard from one sentence (7.3): plan it, then ask its questions one after another in one
+  // new conversation. One at a time on purpose: each is a question for the rate limits, and the
+  // first one names the conversation the others follow. A failure (a limit, Stop) ends it there.
+  const buildBoard = useCallback(
+    async (request: string) => {
+      startOver()
+      const connectionId = latest.current.database
+      dispatch({ key: NEW_CONVERSATION, type: 'boardStarted', request })
+      let plan
+      try {
+        plan = await planBoard({ request, connection_id: connectionId })
+      } catch (error) {
+        dispatch({
+          key: NEW_CONVERSATION,
+          type: 'boardEnded',
+          status: 'failed',
+          error: cellError(error),
+        })
+        return
+      }
+      const { title, questions } = plan
+      dispatch({ key: NEW_CONVERSATION, type: 'boardPlanned', title, questions })
+      let key = NEW_CONVERSATION
+      for (const [index, question] of questions.entries()) {
+        const cellId = `cell-${++lastCellId}`
+        const first = index === 0
+        dispatch({ key, type: 'asked', cellId, question, ...(first && { connectionId }) })
+        dispatch({ key, type: 'boardAsked', cellId })
+        const outcome = await send(
+          key,
+          cellId,
+          question,
+          first ? { fresh: true, connectionId } : {},
+        )
+        if (!outcome.ok) {
+          // Cancelled: the user started over, and this board's page is gone.
+          if ('error' in outcome) {
+            dispatch({ key, type: 'boardEnded', status: 'stopped', error: outcome.error })
+          }
+          return
+        }
+        // The board's own conversation from now on, even if the user opens another meanwhile.
+        key = outcome.conversationId
+      }
+      dispatch({ key, type: 'boardEnded', status: 'done' })
+    },
+    [send, startOver],
+  )
+
   const value = useMemo<CanvasContextValue>(
     () => ({
       store,
@@ -201,6 +255,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
       // Not `startOver` itself: a button's onClick would pass its click event in as the state.
       newConversation: () => startOver(),
       draftNew: (draft) => startOver({ draft }),
+      buildBoard: (request) => void buildBoard(request),
       askNew: (question) => {
         startOver()
         const cellId = `cell-${++lastCellId}`
@@ -243,7 +298,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
         run.controller.abort()
       },
     }),
-    [store, send, startOver, load, applyRerun, dropConversation],
+    [store, send, startOver, load, applyRerun, dropConversation, buildBoard],
   )
   return <CanvasContext value={value}>{children}</CanvasContext>
 }

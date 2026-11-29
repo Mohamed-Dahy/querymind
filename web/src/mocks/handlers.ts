@@ -14,6 +14,7 @@ import {
 } from './conversations'
 
 import type { LoginRequest, SignupRequest } from '@/api/auth'
+import type { BoardRequest } from '@/api/boards'
 import type { AskReply, AskRequest } from '@/api/client'
 import type { TokenResponse } from '@/api/session'
 import type { ConversationUpdate } from '@/api/conversations'
@@ -49,6 +50,7 @@ import {
   type MockErrorCode,
 } from './fixtures'
 import { mockAuditPage } from './audit'
+import { MOCK_BOARD } from './boards'
 import { changeAnswer } from './change'
 import { isLimitName, LIMIT_PREFIX, limitError } from './limits'
 import { CONTACTS, contactsAnswer } from './masking'
@@ -328,6 +330,13 @@ export const handlers = [
     if (code === 'rate_limited') return limitError('questions_minute')
     if (code && code in errors) return errorStream(code as MockErrorCode)
     return replyStream(body)
+  }),
+  // 7.3: a dashboard from one sentence. A limit refuses it like a question ("limit: …").
+  http.post('/api/boards/plan', async ({ request }) => {
+    const body = (await request.json()) as BoardRequest
+    const limit = LIMIT_PREFIX.exec(body.request)?.[1]?.toLowerCase()
+    if (isLimitName(limit)) return limitError(limit)
+    return HttpResponse.json(MOCK_BOARD)
   }),
   // 7.2: "Why did it change?" Its own route, like the real API; a hand-written breakdown.
   http.post(`${ASK_URL}/change/stream`, async ({ request }) => {

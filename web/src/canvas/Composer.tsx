@@ -1,4 +1,4 @@
-import { CircleAlert, LoaderCircle, SendHorizontal } from 'lucide-react'
+import { CircleAlert, LayoutGrid, LoaderCircle, SendHorizontal } from 'lucide-react'
 import {
   useId,
   useImperativeHandle,
@@ -9,6 +9,7 @@ import {
   type Ref,
 } from 'react'
 
+import { MAX_BOARD_REQUEST } from '@/api/boards'
 import { Kbd } from '@/components/Kbd'
 import { Button } from '@/components/ui/button'
 import { MODIFIER } from '@/lib/keys'
@@ -39,6 +40,12 @@ type ComposerProps = {
    * from one to the other keeps the box (and its focus and text).
    */
   variant?: 'console' | 'dock'
+  /**
+   * A dashboard from one sentence (7.3): with it, the console has a "Build a board" button next to
+   * Ask that sends the text as the board's request. The dock never shows it (a board starts a new
+   * conversation, and the dock follows up the current one).
+   */
+  onBoard?: ((request: string) => void) | undefined
 }
 
 /** The question box: grows as you type, Ctrl/⌘ + Enter sends, and it says why it won't send. */
@@ -49,6 +56,7 @@ export function Composer({
   ref,
   describedBy,
   variant = 'dock',
+  onBoard,
 }: ComposerProps) {
   const id = useId()
   const [text, setText] = useState('')
@@ -86,6 +94,22 @@ export function Composer({
     setError(null)
     setText('')
     onSubmit(check.question)
+  }
+
+  function board() {
+    if (busy || onBoard === undefined) return
+    const check = checkQuestion(text)
+    if (!check.ok) {
+      setError(check.error)
+      return
+    }
+    if (check.question.length > MAX_BOARD_REQUEST) {
+      setError(`Describe the board in ${MAX_BOARD_REQUEST} characters or fewer.`)
+      return
+    }
+    setError(null)
+    setText('')
+    onBoard(check.question)
   }
 
   function onFormSubmit(event: FormEvent) {
@@ -198,6 +222,14 @@ export function Composer({
             </>
           )}
         </Button>
+        {/* Last in the row, and only on the console: the dock's grid and its elements are
+            unchanged, so the box keeps its focus and text when the layout switches. */}
+        {onBoard !== undefined && !dock && (
+          <Button type="button" variant="outline" size="lg" aria-disabled={busy} onClick={board}>
+            <LayoutGrid aria-hidden="true" />
+            Build a board
+          </Button>
+        )}
       </div>
 
       {error && (
