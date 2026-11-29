@@ -283,6 +283,17 @@
             "title": "Attempts",
             "type": "array"
           },
+          "chart": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The chart that fits these rows, as column positions (7.1); kind 'none' says why there is none. Null on answers saved before 7.1"
+          },
           "columns": {
             "items": {
               "type": "string"
@@ -971,6 +982,71 @@
           "foreign_keys"
         ],
         "title": "CatalogTable",
+        "type": "object"
+      },
+      "ChartSpec": {
+        "description": "The chart for a result, as column positions; `kind=\"none\"` + `reason` when none fits.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "line",
+              "bar",
+              "stacked_bar",
+              "none"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no chart (kind none)",
+            "title": "Reason"
+          },
+          "series": {
+            "default": [],
+            "description": "The number columns drawn (lines or bars)",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Series",
+            "type": "array"
+          },
+          "stack": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stacked bar only: the column whose values split each bar",
+            "title": "Stack"
+          },
+          "x": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The column along the axis (time or labels)",
+            "title": "X"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "ChartSpec",
         "type": "object"
       },
       "CheckedEvent": {
@@ -3017,6 +3093,17 @@
       "RerunResponse": {
         "description": "Fresh rows from a saved answer's SQL. They may no longer match the saved answer's words.",
         "properties": {
+          "chart": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The chart that fits the fresh rows (7.1), as in AskResponse"
+          },
           "columns": {
             "items": {
               "type": "string"

@@ -26,6 +26,7 @@ from querymind.agent.schemas import (
     ShownSchema,
 )
 from querymind.api.ratelimit import LimitName
+from querymind.insights.charts import ChartSpec, pick_chart
 from querymind.store.conversations import ConversationSummary, SavedQuestion, TableQuestion
 
 
@@ -123,6 +124,11 @@ class AskResponse(BaseModel):
     usage: LLMUsage | None = Field(
         default=None, description="Which model answered, on whose key, its tokens and cost"
     )
+    chart: ChartSpec | None = Field(
+        default=None,
+        description="The chart that fits these rows, as column positions (7.1); kind 'none' says "
+        "why there is none. Null on answers saved before 7.1",
+    )
 
     @classmethod
     def from_result(cls, result: AskResult, *, conversation_id: UUID) -> "AskResponse":
@@ -155,6 +161,7 @@ class AskResponse(BaseModel):
             sql_attempts=result.sql_attempts,
             duration_ms=result.duration_ms,
             usage=result.usage,
+            chart=pick_chart(result.result),
         )
 
 
@@ -351,6 +358,9 @@ class RerunResponse(BaseModel):
         "row security applied); null = not limited",
     )
     ran_at: datetime = Field(description="When these rows were read")
+    chart: ChartSpec | None = Field(
+        default=None, description="The chart that fits the fresh rows (7.1), as in AskResponse"
+    )
 
 
 class HealthResponse(BaseModel):

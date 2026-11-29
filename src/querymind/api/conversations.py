@@ -38,6 +38,7 @@ from querymind.api.schemas import (
     RerunResponse,
     SavedTurnResponse,
 )
+from querymind.insights.charts import pick_chart
 from querymind.store.audit import AuditEntry, AuditStore
 from querymind.store.conversations import ConversationStore, ConversationSummary, SavedTurn
 from querymind.store.errors import StoreUnavailableError, TurnNotFoundError
@@ -214,4 +215,5 @@ def rerun_turn(
         masked_columns=result.masked_columns,
         row_scope=result.row_scope,
         ran_at=datetime.now(UTC),
+        chart=pick_chart(result),
     )

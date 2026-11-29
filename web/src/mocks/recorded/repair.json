@@ -151,5 +151,14 @@
     "input_tokens": null,
     "output_tokens": null,
     "cost_usd": null
+  },
+  "chart": {
+    "kind": "bar",
+    "x": 0,
+    "series": [
+      1
+    ],
+    "stack": null,
+    "reason": null
   }
 }

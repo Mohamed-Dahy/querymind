@@ -94,5 +94,14 @@
     "input_tokens": 4687,
     "output_tokens": 289,
     "cost_usd": 0.002129
+  },
+  "chart": {
+    "kind": "bar",
+    "x": 0,
+    "series": [
+      1
+    ],
+    "stack": null,
+    "reason": null
   }
 }

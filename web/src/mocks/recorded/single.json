@@ -61,5 +61,12 @@
     "input_tokens": 3501,
     "output_tokens": 91,
     "cost_usd": 0.001278
+  },
+  "chart": {
+    "kind": "none",
+    "x": null,
+    "series": [],
+    "stack": null,
+    "reason": "One row: the number says it all."
   }
 }

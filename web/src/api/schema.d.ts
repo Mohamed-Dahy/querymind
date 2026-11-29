@@ -839,6 +839,8 @@ export interface components {
              * @default []
              */
             attempts: components["schemas"]["FailedAttempt"][];
+            /** @description The chart that fits these rows, as column positions (7.1); kind 'none' says why there is none. Null on answers saved before 7.1 */
+            chart?: components["schemas"]["ChartSpec"] | null;
             /** Columns */
             columns: string[];
             /**
@@ -1100,6 +1102,38 @@ export interface components {
             primary_key: string[];
             /** Row Count */
             row_count: number | null;
+        };
+        /**
+         * ChartSpec
+         * @description The chart for a result, as column positions; `kind="none"` + `reason` when none fits.
+         */
+        ChartSpec: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "line" | "bar" | "stacked_bar" | "none";
+            /**
+             * Reason
+             * @description Why there is no chart (kind none)
+             */
+            reason?: string | null;
+            /**
+             * Series
+             * @description The number columns drawn (lines or bars)
+             * @default []
+             */
+            series: number[];
+            /**
+             * Stack
+             * @description Stacked bar only: the column whose values split each bar
+             */
+            stack?: number | null;
+            /**
+             * X
+             * @description The column along the axis (time or labels)
+             */
+            x?: number | null;
         };
         /**
          * CheckedEvent
@@ -2019,6 +2053,8 @@ export interface components {
          * @description Fresh rows from a saved answer's SQL. They may no longer match the saved answer's words.
          */
         RerunResponse: {
+            /** @description The chart that fits the fresh rows (7.1), as in AskResponse */
+            chart?: components["schemas"]["ChartSpec"] | null;
             /** Columns */
             columns: string[];
             /**

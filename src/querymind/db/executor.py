@@ -19,6 +19,7 @@ import logging
 import time
 import uuid
 from decimal import Decimal
+from typing import Literal
 
 import psycopg
 from psycopg import errors, sql
@@ -29,6 +30,29 @@ from querymind.safety.row_scope import SCOPE_SETTING, RowScope, scope_value
 from querymind.safety.sql_validator import ValidatedQuery
 
 logger = logging.getLogger(__name__)
+
+# What a column holds, for charts (7.1): from Postgres' own type, not guessed from the values.
+ColumnKind = Literal["number", "date", "datetime", "boolean", "text"]
+
+# Postgres type ids (`pg_type.oid`, fixed for built-in types) → kind. Anything else is text.
+_KIND_OF_OID: dict[int, ColumnKind] = {
+    16: "boolean",  # bool
+    20: "number",  # int8 / bigint (COUNT(*) gives this)
+    21: "number",  # int2
+    23: "number",  # int4
+    700: "number",  # float4
+    701: "number",  # float8
+    790: "number",  # money
+    1700: "number",  # numeric (SUM, AVG of numerics)
+    1082: "date",  # date
+    1114: "datetime",  # timestamp
+    1184: "datetime",  # timestamptz
+}
+
+
+def kind_of(type_oid: int) -> ColumnKind:
+    """A result column's kind from its Postgres type id (`cursor.description[i].type_code`)."""
+    return _KIND_OF_OID.get(type_oid, "text")
 
 
 class QueryResult(BaseModel):
@@ -46,6 +70,9 @@ class QueryResult(BaseModel):
     # The row tags that limited these rows (5.3, U7.2): the user's scope, when the SQL read a table
     # with row security. None: nothing was limited. Set by the pipeline, which knows the schema.
     row_scope: list[str] | None = None
+    # One kind per column (7.1), from the database's types. Empty when the result wasn't read
+    # from a cursor (tests, old saved data): then charts guess from the values instead.
+    column_kinds: list[ColumnKind] = []
 
 
 def execute_query(
@@ -90,6 +117,7 @@ def execute_query(
                 cursor.execute(query.sql)
                 raw_rows = cursor.fetchmany(query.max_rows + 1)
                 columns = [column.name for column in cursor.description or []]
+                kinds = [kind_of(column.type_code) for column in cursor.description or []]
     except errors.QueryCanceled as exc:
         logger.warning("query timed out", extra={"sql": query.sql, "timeout_s": timeout_seconds})
         raise QueryTimeoutError(
@@ -120,6 +148,7 @@ def execute_query(
         row_count=len(rows),
         truncated=truncated,
         duration_ms=duration_ms,
+        column_kinds=kinds,
     )
 
 
