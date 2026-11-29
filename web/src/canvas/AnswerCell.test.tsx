@@ -165,7 +165,12 @@ describe('AnswerCell', () => {
   })
 
   it('formats numbers and shows null in the table', () => {
-    renderAnswer({ columns: ['name', 'total'], rows: [[null, 1234.5678]], row_count: 1 })
+    renderAnswer({
+      columns: ['name', 'total'],
+      rows: [[null, 1234.5678]],
+      row_count: 1,
+      chart: { kind: 'none', series: [], reason: 'One row: the number says it all.' },
+    })
 
     const cells = within(screen.getByRole('table')).getAllByRole('cell')
     expect(cells[0]).toHaveTextContent('null')
@@ -179,9 +184,15 @@ describe('AnswerCell', () => {
       ['Alfreds Futterkiste', '***', '***', 'Berlin'],
       ['Blauer See Delikatessen', '***', '***', 'Mannheim'],
     ]
-    const user = renderAnswer({ columns, rows, row_count: 2, masked_columns: [1, 2] })
+    const user = renderAnswer({
+      columns,
+      rows,
+      row_count: 2,
+      masked_columns: [1, 2],
+      chart: { kind: 'none', series: [], reason: 'No numbers to draw.' },
+    })
 
-    // Two text columns: no chart, so the table opens by itself.
+    // No numbers: the server sent no chart, so the table opens by itself.
     expect(
       screen.getByText(
         (_, element) =>

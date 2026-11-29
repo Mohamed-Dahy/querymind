@@ -30,8 +30,9 @@ from querymind.db.executor import ColumnKind, QueryResult
 MAX_BARS = 30
 # Lines past this many become a tangle; the rest stay in the table.
 MAX_LINES = 3
-# Parts per stacked bar: past this, the colours can't be told apart.
-MAX_PARTS = 8
+# Parts per stacked bar: one per series colour the web has (useTokenColours: 4); past this,
+# the colours can't be told apart.
+MAX_PARTS = 4
 # A whole-number column with one of these names is a period ("month 1-12", "order_year 1997").
 _PERIOD_NAME = re.compile(
     r"^(year|quarter|month|week|day)$|_(year|quarter|month|week|day)$|^(year|month)_", re.I

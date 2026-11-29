@@ -1,78 +1,62 @@
 /**
- * Which chart fits a result, chosen from its columns and values (no LLM, no server call).
+ * The chart the server chose, turned into points to draw (U7.7, 7.1).
  *
- * The rules (plan_ui.md U1.5):
- * - a time column (a date, or a whole-number column named year/month/…) + a number → **line**,
- *   in time order;
- * - one text column + one number column, at most 30 rows → **horizontal bar**, biggest first;
- * - anything else (one row, no number, too many bars…) → **no chart**: the table says it better.
- * Pure functions, tested on the real recorded answers (pickChart.test.ts). U7.7 moves the choice
- * to the backend, which knows the real column types.
+ * Since 7.1 the API picks the chart from the database's real column types
+ * (src/querymind/insights/charts.py) and sends it with each answer as column positions:
+ * `{kind: line | bar | stacked_bar | none, x, series, stack, reason}`. This file only draws that
+ * choice: it reads the values at those positions, sorts them (time order, or biggest first) and
+ * writes the labels in the reader's own language. Before 7.1 it guessed the chart from the values.
  */
-import { columnTypes, compareValues, formatValue, parseDate, type ColumnType } from '@/lib/columns'
+import type { components } from '@/api/schema'
+import {
+  compareValues,
+  formatValue,
+  inferColumnType,
+  parseDate,
+  type ColumnType,
+} from '@/lib/columns'
 
-/** More bars than this can't be read (or labelled) in a cell. */
-export const MAX_BARS = 30
-/** Lines past this many become a tangle; the rest stay in the table. */
-const MAX_LINES = 3
-// A whole-number column with one of these names is a period ("month 1–12", "year 1997").
-const PERIOD_NAME =
-  /^(year|quarter|month|week|day)$|_(year|quarter|month|week|day)$|^(year|month)_/i
+export type ServerChart = components['schemas']['ChartSpec']
 
 export type ChartPoint = { label: string; values: (number | null)[] }
 
 export type ChartSpec =
   | { kind: 'none'; reason: string }
   | {
-      kind: 'bar' | 'line'
+      kind: 'bar' | 'line' | 'stacked_bar'
       /** The column along the axis (the categories, or the time). */
       xName: string
-      /** One series per number column (a bar chart has exactly one). */
+      /** One name per drawn value: the number columns (line, bar) or the parts (stacked bar). */
       seriesNames: string[]
       points: ChartPoint[]
     }
 
 type Rows = readonly (readonly unknown[])[]
 
-/** The chart for these rows, or why there is none. */
-export function pickChart(
+/** An answer saved before 7.1, or one whose rows aren't loaded (a reopened answer). */
+const NO_CHART = 'No chart for these rows; the table shows them.'
+
+/** The points for the server's chart `spec`, or why there is none. */
+export function chartFromSpec(
+  spec: ServerChart | null | undefined,
   columns: readonly string[],
   rows: Rows,
-  masked: readonly number[] = [],
 ): ChartSpec {
-  if (rows.length < 2) return { kind: 'none', reason: 'One row: the number says it all.' }
-  const types = columnTypes(columns, rows)
-
-  const time = types.findIndex((type, index) => isTime(columns[index] ?? '', type, rows, index))
-  const numbers = types.flatMap((type, index) =>
-    type === 'number' && index !== time ? [index] : [],
-  )
-  if (numbers.length === 0) return { kind: 'none', reason: 'No numbers to draw.' }
-
-  if (time !== -1) return lineChart(columns, rows, time, types[time] ?? 'text', numbers)
-
-  const texts = types.flatMap((type, index) => (type === 'text' ? [index] : []))
-  if (texts.length === 1 && numbers.length === 1) {
-    if (rows.length > MAX_BARS) {
-      return { kind: 'none', reason: `More than ${MAX_BARS} bars would be too many to read.` }
-    }
-    // Every bar would be called "***" (U7.3): the table says which values are hidden instead.
-    if (masked.includes(texts[0] as number)) {
-      return { kind: 'none', reason: 'The labels are hidden for your role.' }
-    }
-    return barChart(columns, rows, texts[0] as number, numbers[0] as number)
+  if (!spec || spec.kind === 'none') return { kind: 'none', reason: spec?.reason ?? NO_CHART }
+  const x = spec.x ?? -1
+  if (x < 0 || rows.length === 0 || spec.series.length === 0)
+    return { kind: 'none', reason: NO_CHART }
+  const xType = inferColumnType(rows.map((row) => row[x]))
+  switch (spec.kind) {
+    case 'line':
+      return lineChart(columns, rows, x, xType, spec.series)
+    case 'bar':
+      return barChart(columns, rows, x, spec.series[0] as number)
+    case 'stacked_bar':
+      return spec.stack === null || spec.stack === undefined
+        ? { kind: 'none', reason: NO_CHART }
+        : stackedChart(columns, rows, x, spec.stack, spec.series[0] as number)
   }
-  return { kind: 'none', reason: 'No chart fits these columns; the table shows them all.' }
-}
-
-/** A date column, or whole numbers in a column named like a period ("month", "order_year"). */
-function isTime(name: string, type: ColumnType, rows: Rows, index: number): boolean {
-  if (type === 'date' || type === 'datetime') return true
-  return (
-    type === 'number' &&
-    PERIOD_NAME.test(name) &&
-    rows.every((row) => row[index] === null || Number.isInteger(row[index]))
-  )
 }
 
 function lineChart(
@@ -80,9 +64,8 @@ function lineChart(
   rows: Rows,
   time: number,
   timeType: ColumnType,
-  numbers: number[],
+  series: number[],
 ): ChartSpec {
-  const series = numbers.slice(0, MAX_LINES)
   const isMonth = /month/i.test(columns[time] ?? '') && timeType === 'number'
   const points = rows
     .filter((row) => row[time] !== null && row[time] !== undefined)
@@ -108,6 +91,47 @@ function barChart(columns: readonly string[], rows: Rows, text: number, number: 
     kind: 'bar',
     xName: columns[text] ?? '',
     seriesNames: [columns[number] ?? ''],
+    points,
+  }
+}
+
+/**
+ * One bar per value of `x`, split into one part per value of `stack` ("sales per category, split
+ * by year"). Bars biggest total first; parts in their own order (1997 before 1998).
+ */
+function stackedChart(
+  columns: readonly string[],
+  rows: Rows,
+  x: number,
+  stack: number,
+  number: number,
+): ChartSpec {
+  const stackType = inferColumnType(rows.map((row) => row[stack]))
+  const parts = [...new Set(rows.map((row) => row[stack]))].toSorted((a, b) =>
+    a === null || a === undefined
+      ? 1
+      : b === null || b === undefined
+        ? -1
+        : compareValues(a, b, stackType),
+  )
+  const bars = new Map<string, (number | null)[]>()
+  for (const row of rows) {
+    const label = labelOf(row[x])
+    const values = bars.get(label) ?? parts.map(() => null)
+    const part = parts.indexOf(row[stack])
+    // Two rows for the same bar and part (the SQL didn't group by both): add them up.
+    const value = asNumber(row[number])
+    values[part] = value === null ? (values[part] ?? null) : (values[part] ?? 0) + value
+    bars.set(label, values)
+  }
+  const total = (values: (number | null)[]) => values.reduce<number>((sum, v) => sum + (v ?? 0), 0)
+  const points = [...bars]
+    .map(([label, values]) => ({ label, values }))
+    .toSorted((a, b) => total(b.values) - total(a.values))
+  return {
+    kind: 'stacked_bar',
+    xName: columns[x] ?? '',
+    seriesNames: parts.map(labelOf),
     points,
   }
 }
@@ -142,6 +166,9 @@ function asNumber(value: unknown): number | null {
 export function describeChart(spec: ChartSpec): string {
   if (spec.kind === 'none') return spec.reason
   const { kind, xName, seriesNames, points } = spec
+  if (kind === 'stacked_bar') {
+    return `Stacked bar chart by ${xName}, ${points.length} bars, each split by ${seriesNames.join(', ')}.`
+  }
   const count = `${points.length} ${kind === 'bar' ? 'bars' : 'points'}`
   const parts = [
     kind === 'bar'

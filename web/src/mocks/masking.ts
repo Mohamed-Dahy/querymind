@@ -44,5 +44,7 @@ export function contactsAnswer(): AskResponse {
     row_count: rows.length,
     masked_columns: masked ? PERSONAL : [],
     tables_used: ['customers'],
+    // What the server sends for four text columns (insights/charts.py).
+    chart: { kind: 'none', series: [], reason: 'No numbers to draw.' },
   }
 }

@@ -128,6 +128,7 @@ export function rerunStored(id: string, n: number): RerunResult | undefined {
     row_count: turn.rows.length,
     truncated: false,
     masked_columns: turn.reply.masked_columns,
+    chart: turn.reply.chart,
     ran_at: new Date().toISOString(),
   }
 }

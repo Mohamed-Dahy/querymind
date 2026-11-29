@@ -15,7 +15,7 @@ import { csvFileName, downloadCsv, toCsv } from '@/lib/csv'
 import { Reveal } from '@/motion'
 
 import { CertaintyMeter } from './CertaintyMeter'
-import { pickChart } from './pickChart'
+import { chartFromSpec } from './pickChart'
 import { HiddenColumnsNote } from './HiddenValue'
 import { ResultTable } from './ResultTable'
 import { SqlView } from './SqlView'
@@ -80,9 +80,10 @@ export function AnswerCell({
   /** What to do next with this answer (Follow up, Save question): at the foot of the readings. */
   actions?: ReactNode
 }) {
+  // The server chose the chart (7.1); here it only becomes points to draw.
   const chart = useMemo(
-    () => pickChart(reply.columns, reply.rows, reply.masked_columns),
-    [reply.columns, reply.rows, reply.masked_columns],
+    () => chartFromSpec(reply.chart, reply.columns, reply.rows),
+    [reply.chart, reply.columns, reply.rows],
   )
   // Rows aren't saved, so a reopened answer has to fetch them again to show them.
   const rowsNotStored = saved !== undefined && saved.freshAt === undefined && reply.row_count > 0

@@ -120,13 +120,24 @@ export function conversationReducer(state: Conversation, action: ConversationAct
           truncated,
           masked_columns,
           row_scope,
+          chart,
           ran_at: freshAt,
         } = action.result
         return {
           ...cell,
-          // masked_columns too (5.4): the fresh rows say which of their columns are masked; and
-          // row_scope (U7.2): today's rows are limited by today's scope.
-          reply: { ...cell.reply, columns, rows, row_count, truncated, masked_columns, row_scope },
+          // masked_columns too (5.4): the fresh rows say which of their columns are masked;
+          // row_scope (U7.2): today's rows are limited by today's scope; and chart (7.1): the
+          // server's choice for the fresh rows.
+          reply: {
+            ...cell.reply,
+            columns,
+            rows,
+            row_count,
+            truncated,
+            masked_columns,
+            row_scope,
+            chart,
+          },
           saved: { ...cell.saved, freshAt },
         }
       })

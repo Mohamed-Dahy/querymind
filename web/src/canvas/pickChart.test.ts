@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { answer, monthly, single } from '@/mocks/fixtures'
 
-import { describeChart, MAX_BARS, pickChart, type ChartSpec } from './pickChart'
+import { chartFromSpec, describeChart, type ChartSpec, type ServerChart } from './pickChart'
 
 const NUMBER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 
@@ -10,9 +10,12 @@ function labels(spec: ChartSpec): string[] {
   return spec.kind === 'none' ? [] : spec.points.map((point) => point.label)
 }
 
-describe('pickChart on the recorded answers', () => {
+const line = (x: number, series: number[]): ServerChart => ({ kind: 'line', x, series })
+const bar: ServerChart = { kind: 'bar', x: 0, series: [1] }
+
+describe('chartFromSpec on the recorded answers (the server chose their charts)', () => {
   it('sales per category → a bar chart, biggest first', () => {
-    const spec = pickChart(answer.columns, answer.rows)
+    const spec = chartFromSpec(answer.chart, answer.columns, answer.rows)
 
     expect(spec).toMatchObject({
       kind: 'bar',
@@ -23,8 +26,8 @@ describe('pickChart on the recorded answers', () => {
     expect(labels(spec).at(-1)).toBe('Grains/Cereals')
   })
 
-  it('sales per month (month = 1–12) → a line chart in month order, with month names', () => {
-    const spec = pickChart(monthly.columns, monthly.rows)
+  it('sales per month (month = 1–12) → a line in month order, with month names', () => {
+    const spec = chartFromSpec(monthly.chart, monthly.columns, monthly.rows)
 
     expect(spec).toMatchObject({ kind: 'line', xName: 'month', seriesNames: ['total_sales'] })
     const january = new Intl.DateTimeFormat(undefined, { month: 'short' }).format(
@@ -34,14 +37,23 @@ describe('pickChart on the recorded answers', () => {
     expect(labels(spec)[0]).toBe(january)
   })
 
-  it('one number → no chart', () => {
-    expect(pickChart(single.columns, single.rows)).toMatchObject({ kind: 'none' })
+  it("one number → no chart, with the server's reason", () => {
+    expect(chartFromSpec(single.chart, single.columns, single.rows)).toEqual({
+      kind: 'none',
+      reason: 'One row: the number says it all.',
+    })
   })
 })
 
-describe('pickChart rules', () => {
-  it('a date column + a number → a line in time order, nulls in the values kept as gaps', () => {
-    const spec = pickChart(
+describe('chartFromSpec', () => {
+  it('no spec (an answer saved before 7.1) or no rows (a reopened answer) → no chart', () => {
+    expect(chartFromSpec(undefined, ['a', 'n'], [['x', 1]]).kind).toBe('none')
+    expect(chartFromSpec(bar, ['a', 'n'], []).kind).toBe('none')
+  })
+
+  it('a line is drawn in time order, nulls in the values kept as gaps', () => {
+    const spec = chartFromSpec(
+      line(0, [1]),
       ['order_date', 'orders'],
       [
         ['1997-03-01', 5],
@@ -50,7 +62,6 @@ describe('pickChart rules', () => {
       ],
     )
 
-    expect(spec.kind).toBe('line')
     expect(spec.kind !== 'none' && spec.points.map((point) => point.values[0])).toEqual([
       null,
       7,
@@ -58,73 +69,32 @@ describe('pickChart rules', () => {
     ])
   })
 
-  it('a timestamp column reads as dates when every time is midnight', () => {
-    const spec = pickChart(
+  it('a timestamp at midnight reads as a date; whole-number years sort as numbers', () => {
+    const days = chartFromSpec(
+      line(0, [1]),
       ['month', 'sales'],
       [
         ['1997-01-01T00:00:00', 1],
         ['1997-02-01T00:00:00', 2],
       ],
     )
-    expect(labels(spec)[0]).toBe(
+    expect(labels(days)[0]).toBe(
       new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(1997, 0, 1)),
     )
-  })
-
-  it('"order_year" with whole numbers is time; "year" with decimals is not', () => {
-    expect(
-      pickChart(
-        ['order_year', 'sales'],
-        [
-          [1997, 1],
-          [1996, 2],
-        ],
-      ).kind,
-    ).toBe('line')
-    expect(
-      labels(
-        pickChart(
-          ['order_year', 'sales'],
-          [
-            [1997, 1],
-            [1996, 2],
-          ],
-        ),
-      ),
-    ).toEqual(['1996', '1997'])
-    expect(
-      pickChart(
-        ['year', 'sales'],
-        [
-          [1.5, 1],
-          [2.5, 2],
-        ],
-      ).kind,
-    ).toBe('none')
-  })
-
-  it('up to 3 number columns become lines; a 4th stays in the table', () => {
-    const spec = pickChart(
-      ['year', 'a', 'b', 'c', 'd'],
+    const years = chartFromSpec(
+      line(0, [1]),
+      ['order_year', 'sales'],
       [
-        [1996, 1, 2, 3, 4],
-        [1997, 1, 2, 3, 4],
+        [1997, 1],
+        [1996, 2],
       ],
     )
-    expect(spec.kind !== 'none' && spec.seriesNames).toEqual(['a', 'b', 'c'])
-  })
-
-  it(`stops at ${MAX_BARS} bars`, () => {
-    const rows = (count: number) => Array.from({ length: count }, (_, i) => [`c${i}`, i])
-    expect(pickChart(['name', 'n'], rows(MAX_BARS)).kind).toBe('bar')
-    expect(pickChart(['name', 'n'], rows(MAX_BARS + 1))).toMatchObject({
-      kind: 'none',
-      reason: 'More than 30 bars would be too many to read.',
-    })
+    expect(labels(years)).toEqual(['1996', '1997'])
   })
 
   it('puts a bar without a value last, and names an empty category', () => {
-    const spec = pickChart(
+    const spec = chartFromSpec(
+      bar,
       ['name', 'n'],
       [
         ['a', null],
@@ -135,72 +105,62 @@ describe('pickChart rules', () => {
     expect(labels(spec)).toEqual(['c', '(empty)', 'a'])
   })
 
-  it.each([
-    [
-      'two text columns',
-      ['first', 'last', 'orders'],
+  it('a stacked bar: one bar per label, biggest total first, one part per value in order', () => {
+    const spec = chartFromSpec(
+      { kind: 'stacked_bar', x: 0, series: [2], stack: 1 },
+      ['category', 'year', 'sales'],
       [
-        ['A', 'B', 1],
-        ['C', 'D', 2],
+        ['Dairy', '1998', 4],
+        ['Beverages', '1997', 5],
+        ['Dairy', '1997', 1],
+        ['Beverages', '1998', 6],
+        ['Dairy', '1998', 2], // the same bar and part twice: added up
       ],
-    ],
-    [
-      'two numbers, no text',
-      ['price', 'stock'],
-      [
-        [1, 2],
-        [3, 4],
+    )
+
+    expect(spec).toEqual({
+      kind: 'stacked_bar',
+      xName: 'category',
+      seriesNames: ['1997', '1998'],
+      points: [
+        { label: 'Beverages', values: [5, 6] },
+        { label: 'Dairy', values: [1, 6] },
       ],
-    ],
-    [
-      'no number at all',
-      ['name', 'city'],
-      [
-        ['A', 'B'],
-        ['C', 'D'],
-      ],
-    ],
-  ])('gives no chart for %s', (_case, columns, rows) => {
-    expect(pickChart(columns, rows).kind).toBe('none')
+    })
   })
 })
 
 describe('describeChart', () => {
   it('says what a sighted reader sees in the bar chart', () => {
-    expect(describeChart(pickChart(answer.columns, answer.rows))).toBe(
+    expect(describeChart(chartFromSpec(answer.chart, answer.columns, answer.rows))).toBe(
       `Bar chart of total_sales by category_name, 8 bars. Highest: Beverages, ${NUMBER.format(267868.18)}. Lowest: Grains/Cereals, ${NUMBER.format(95744.59)}.`,
     )
   })
 
   it('names the range of a line chart', () => {
-    const text = describeChart(pickChart(monthly.columns, monthly.rows))
+    const text = describeChart(chartFromSpec(monthly.chart, monthly.columns, monthly.rows))
     expect(text).toMatch(
       /^Line chart of total_sales by month, 12 points, from \S+ to \S+\. Highest: /,
     )
   })
 
-  it('gives the reason when there is no chart', () => {
-    expect(describeChart(pickChart(single.columns, single.rows))).toBe(
-      'One row: the number says it all.',
+  it('names the bars and the parts of a stacked bar', () => {
+    const spec = chartFromSpec(
+      { kind: 'stacked_bar', x: 0, series: [2], stack: 1 },
+      ['category', 'year', 'sales'],
+      [
+        ['Dairy', '1997', 1],
+        ['Dairy', '1998', 2],
+      ],
+    )
+    expect(describeChart(spec)).toBe(
+      'Stacked bar chart by category, 1 bars, each split by 1997, 1998.',
     )
   })
-})
 
-describe('pickChart with hidden values (U7.3)', () => {
-  const columns = ['contact_name', 'orders']
-  const rows = [
-    ['***', 3],
-    ['***', 5],
-  ]
-
-  it('draws no bars whose labels are hidden', () => {
-    expect(pickChart(columns, rows, [0])).toEqual({
-      kind: 'none',
-      reason: 'The labels are hidden for your role.',
-    })
-  })
-
-  it('the same columns, not masked, are a bar chart', () => {
-    expect(pickChart(columns, rows).kind).toBe('bar')
+  it('gives the reason when there is no chart', () => {
+    expect(describeChart(chartFromSpec(single.chart, single.columns, single.rows))).toBe(
+      'One row: the number says it all.',
+    )
   })
 })
