@@ -76,3 +76,8 @@ class WatchNotFoundError(StoreError):
 
 class WatchLimitError(StoreError):
     """The user already has the most watches allowed (8.1). Safe to show."""
+
+
+class WatchShapeError(StoreError):
+    """Only an answer drawn as a line over time can be watched for unusual values (8.2). Safe
+    to show."""

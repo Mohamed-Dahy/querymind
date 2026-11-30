@@ -93,6 +93,10 @@ class Settings(BaseSettings):
     # Development and tests only: lets a saved connection point at a private address (the Docker
     # database on 127.0.0.1) and skip TLS. Never on a shared server: it turns off the SSRF guard.
     allow_private_databases: bool = False
+    # Alerts and scheduled reports (8.1): the API's loop wakes this often and runs what is due.
+    # Off: watches are kept but don't run (e.g. a second API copy you want to keep quiet).
+    scheduler_enabled: bool = True
+    scheduler_interval_seconds: int = Field(default=60, ge=5, le=3600)
     # Onboarding (5.10): at most this many tables are described per run, one LLM call each on the
     # workspace's own key. Tables beyond it still work, without a description.
     onboarding_max_tables: int = Field(default=100, ge=1, le=1000)

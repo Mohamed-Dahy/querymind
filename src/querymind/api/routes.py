@@ -131,13 +131,14 @@ def _save(
     reply: AskResponse | ClarificationResponse | RefusalResponse,
     trace: Sequence[AgentEvent] = (),
     database: UUID | None = None,
-) -> None:
-    """Save a finished turn. A failure is logged and goes no further: the answer is already paid
-    for, so it must still reach the user, even though a reload won't find it."""
+) -> int | None:
+    """Save a finished turn; its number, or None when it wasn't saved. A failure is logged and
+    goes no further: the answer is already paid for, so it must still reach the user, even though
+    a reload won't find it."""
     if store is None:
-        return
+        return None
     try:
-        store.save_turn(
+        return store.save_turn(
             conversation_id,
             owner=owner,
             question=reply.question,
@@ -149,6 +150,17 @@ def _save(
         )
     except StoreError:
         logger.warning("turn not saved", extra={"conversation_id": str(conversation_id)})
+        return None
+
+
+def _numbered(
+    reply: AskResponse | ClarificationResponse | RefusalResponse, turn: int | None
+) -> AskResponse | ClarificationResponse | RefusalResponse:
+    """An answer with its saved turn number (8.1: what a watch is made from). The saved copy
+    doesn't carry it: a saved turn has its own `n`."""
+    if isinstance(reply, AskResponse) and turn is not None:
+        return reply.model_copy(update={"turn": turn})
+    return reply
 
 
 # Documented in OpenAPI so API users know every error shape in advance (handlers in main.py).
@@ -223,7 +235,8 @@ def ask(
         audit_trail.write(audit, line)
         raise
     response = reply_from(reply, conversation_id=conversation_id)
-    _save(store, conversation_id, owner, response, database=database)
+    turn = _save(store, conversation_id, owner, response, database=database)
+    response = _numbered(response, turn)
     line = audit_trail.for_reply(
         response,
         user=user,
@@ -373,7 +386,8 @@ def _stream_answer(
                     reply_from(event.reply, conversation_id=conversation_id), change
                 )
                 # Saved before the answer goes out, so a reload right after it finds the turn.
-                _save(store, conversation_id, owner, response, trace, database=database)
+                turn = _save(store, conversation_id, owner, response, trace, database=database)
+                response = _numbered(response, turn)
                 line = audit_trail.for_reply(
                     response,
                     user=user,

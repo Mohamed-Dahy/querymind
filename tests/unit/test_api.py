@@ -136,6 +136,7 @@ def test_ask_returns_answer_sql_and_rows() -> None:
             "reason": "One row: the number says it all.",
         },
         "change": None,  # 7.2: only a "Why did it change?" answer has a breakdown
+        "turn": None,  # 8.1: no history store in this app, so the turn wasn't saved
     }
     assert pipeline.questions == ["How many customers are there?"]  # whitespace stripped
 

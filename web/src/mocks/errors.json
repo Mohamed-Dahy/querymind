@@ -172,5 +172,17 @@
   "internal_error": {
     "status": 500,
     "message": "Something went wrong. Please try again."
+  },
+  "watch_not_found": {
+    "status": 404,
+    "message": "This watch doesn't exist."
+  },
+  "watch_limit": {
+    "status": 409,
+    "message": "You already have 10 watches. Delete one to add another."
+  },
+  "watch_needs_time_series": {
+    "status": 422,
+    "message": "Only an answer drawn as a line over time can be watched for unusual values. Schedule a report for this one instead."
   }
 }

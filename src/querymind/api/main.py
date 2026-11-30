@@ -14,9 +14,10 @@ client (§9). A rate limit also says how long to wait, when the provider told us
 `retry_after_seconds` and the standard `Retry-After` header.
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from functools import partial
 
 from fastapi import FastAPI, Request
@@ -47,12 +48,15 @@ from querymind.api.row_scope import router as row_scope_router
 from querymind.api.saved_questions import router as saved_questions_router
 from querymind.api.schemas import ErrorResponse
 from querymind.api.table_access import router as table_access_router
+from querymind.api.watches import router as watches_router
 from querymind.auth.tokens import TokenService
 from querymind.config import get_settings
 from querymind.db.connection import AppPool
 from querymind.llm import create_embedding_provider, create_llm_provider
 from querymind.llm.workspace import WorkspaceLLMs
 from querymind.logging_setup import configure_logging
+from querymind.scheduler.loop import SchedulerLoop
+from querymind.scheduler.runner import WatchRunner
 from querymind.secrets.store import LocalSecretStore
 from querymind.semantic.onboarding import Onboarder
 from querymind.store.accounts import AccountStore
@@ -64,6 +68,7 @@ from querymind.store.members import MemberStore
 from querymind.store.onboarding import OnboardingStore
 from querymind.store.row_scope import RowScopeStore
 from querymind.store.table_access import TableAccessStore
+from querymind.store.watches import WatchStore
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +92,7 @@ def create_app(
     table_access: TableAccessStore | None = None,
     row_scopes: RowScopeStore | None = None,
     members: MemberStore | None = None,
+    watches: WatchStore | None = None,
     allow_private_databases: bool = False,
 ) -> FastAPI:
     """Build the app. Pass `pipeline` (and the others) in tests; leave `pipeline` out to build the
@@ -96,6 +102,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Runs once when the server starts (code before `yield`) and stops (after).
+        scheduler_task: asyncio.Task[None] | None = None
         if pipeline is not None:
             app.state.pipeline = pipeline
             app.state.store = store
@@ -115,6 +122,7 @@ def create_app(
             app.state.table_access = table_access
             app.state.row_scopes = row_scopes
             app.state.members = members
+            app.state.watches = watches  # 8.1; tests never start the scheduler's loop
             app.state.allow_private_databases = allow_private_databases
         else:
             configure_logging()
@@ -190,6 +198,23 @@ def create_app(
                 describe_error=lambda exc: error_response(exc)[1].message,
                 on_ready=app.state.pipelines.forget,  # the next question uses the new dictionary
             )
+            # 8.1: watches and the inbox; the loop runs the due ones as their owners.
+            app.state.watches = WatchStore(settings, connect=app_db)
+            if settings.scheduler_enabled:
+                scheduler = SchedulerLoop(
+                    app.state.watches,
+                    WatchRunner(
+                        watches=app.state.watches,
+                        pipeline=app.state.pipeline,
+                        pipelines=app.state.pipelines,
+                        access=app.state.table_access,
+                        scopes=app.state.row_scopes,
+                        audit=app.state.audit,
+                        accounts=app.state.accounts,
+                    ),
+                    interval_seconds=settings.scheduler_interval_seconds,
+                )
+                scheduler_task = asyncio.create_task(scheduler.run_forever())
             logger.info(
                 "api started",
                 extra={
@@ -199,6 +224,10 @@ def create_app(
                 },
             )
         yield
+        if scheduler_task is not None:  # first: it uses the pool closed below
+            scheduler_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await scheduler_task
         if pipeline is None:  # only what the app made itself: stop the onboarding threads
             app.state.onboarder.shutdown()
             app.state.app_pool.close()  # after them: they may still be writing a status
@@ -221,6 +250,7 @@ def create_app(
     app.include_router(row_scope_router)
     app.include_router(conversations_router)
     app.include_router(saved_questions_router)
+    app.include_router(watches_router)  # 8.1
     app.include_router(explorer_router)
     app.include_router(evals_router)
     for error_type in ERROR_MAP:

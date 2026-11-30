@@ -58,6 +58,9 @@ from querymind.store.errors import (
     StoreUnavailableError,
     TableAccessInvalidError,
     TurnNotFoundError,
+    WatchLimitError,
+    WatchNotFoundError,
+    WatchShapeError,
 )
 
 logger = logging.getLogger(__name__)
@@ -111,6 +114,9 @@ ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     AccountNotFoundError: (404, "account_not_found"),
     AlreadyMemberError: (409, "already_member"),
     LastAdminError: (409, "last_admin"),
+    WatchNotFoundError: (404, "watch_not_found"),  # 8.1
+    WatchLimitError: (409, "watch_limit"),
+    WatchShapeError: (422, "watch_needs_time_series"),  # 8.2: only a line can be watched
 }
 
 # LLM errors carry the vendor's raw reply (status codes, JSON bodies), so the client gets a

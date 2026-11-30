@@ -29,7 +29,9 @@ from querymind.api.ratelimit import LimitName
 from querymind.db.executor import QueryResult
 from querymind.insights.change import ChangeBreakdown, ChangeRequest, explain_change, shape_problem
 from querymind.insights.charts import ChartSpec, pick_chart
+from querymind.scheduler.schedule import Schedule
 from querymind.store.conversations import ConversationSummary, SavedQuestion, TableQuestion
+from querymind.store.watches import InboxItem, Watch, WatchKind
 
 
 class AskRequest(BaseModel):
@@ -146,6 +148,11 @@ class AskResponse(BaseModel):
         default=None,
         description='"Why did it change?" (7.2, POST /ask/change/stream): the breakdown, its '
         "sentence is `answer`. Null on every other answer",
+    )
+    turn: int | None = Field(
+        default=None,
+        description="This answer's turn number in its conversation, from 1: what a re-run or a "
+        "watch (POST /watches) names. Null when history is off (the turn wasn't saved)",
     )
 
     @classmethod
@@ -409,3 +416,32 @@ class RerunResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: str = Field(examples=["ok"])
     version: str
+
+
+# --- Watches and the alerts inbox (8.1) ---
+
+
+class WatchCreate(BaseModel):
+    """Make a watch from a saved answer. Only which answer: its question, SQL and database are
+    read on the server from the saved turn, never sent by the client."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    conversation_id: UUID
+    n: int = Field(ge=1, description="The answer's turn number (`turn` on the reply)")
+    kind: WatchKind = Field(
+        description="alert: tell me when the newest value is unusual (a line chart only); "
+        "report: send me the numbers on a schedule"
+    )
+    name: str = Field(min_length=1, max_length=100, examples=["Monthly sales"])
+    schedule: Schedule
+    email: bool = Field(default=False, description="Also email me (once my address is checked)")
+
+
+class WatchList(BaseModel):
+    watches: list[Watch]
+
+
+class InboxList(BaseModel):
+    items: list[InboxItem] = Field(description="The newest items first (at most 100)")
+    unread: int = Field(description="How many of all items are unread")

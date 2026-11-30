@@ -107,7 +107,9 @@ def test_post_ask_saves_the_turn() -> None:
     assert saved["question"] == "How many customers are there?"
     assert saved["kind"] == "answer"
     assert saved["sql"] == body["sql"]
-    assert saved["reply"] == body
+    # The reply says which turn it was saved as (8.1); the saved copy has its own `n` instead.
+    assert body["turn"] == 1
+    assert saved["reply"] == {**body, "turn": None}
     assert list(saved["trace"]) == []  # no steps to keep on this path
 
 
@@ -118,7 +120,8 @@ def test_the_stream_saves_the_turn_with_its_steps() -> None:
         events = stream_events(api.post("/ask/stream", json={"question": "q"}))
 
     [saved] = store.saved
-    assert saved["reply"] == events[-1]["reply"]
+    assert events[-1]["reply"]["turn"] == 1
+    assert saved["reply"] == {**events[-1]["reply"], "turn": None}
     assert [event["type"] for event in saved["trace"]] == ["step", "sql"]
     assert saved["trace"][1]["sql"] == "SELECT 1"
 
