@@ -235,17 +235,20 @@ function AlertsLink({ current }: { current: boolean }) {
         to="/alerts"
         aria-current={current ? 'page' : undefined}
         className={cn(
-          'relative flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm transition-colors sm:px-3',
+          'relative flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-2 text-sm transition-colors sm:justify-start sm:px-3',
           current ? 'font-medium text-fg' : 'text-fg-muted hover:bg-muted hover:text-fg',
         )}
       >
         {current && <NavIndicator />}
         <Bell aria-hidden="true" className={cn('relative size-4', current && 'text-signal')} />
-        <span className="relative">Alerts</span>
+        {/* On a phone the menu is one row (375 px fits Canvas, Explore, Evals and two icons): the
+            bell with the count on its corner, the word for screen readers, as the top bar's
+            buttons do. From 640 px the word comes back and the count sits at the end. */}
+        <span className="relative sr-only sm:not-sr-only">Alerts</span>
         {unread > 0 && (
           <>
             {/* Real spaces between the parts (a space inside an sr-only span is trimmed). */}{' '}
-            <span className="relative ml-auto rounded-full bg-signal px-1.5 text-xs font-semibold text-on-signal tabular-nums">
+            <span className="absolute top-1 right-0.5 rounded-full bg-signal px-1 text-[0.6875rem] leading-4 font-semibold text-on-signal tabular-nums sm:relative sm:top-auto sm:right-auto sm:ml-auto sm:px-1.5 sm:text-xs">
               {unread}
             </span>{' '}
             <span className="sr-only">unread</span>
@@ -305,10 +308,11 @@ function NavRail({ deletes, loggedIn }: { deletes: DeleteWithUndo; loggedIn: boo
                   setSheetLoaded(true)
                   setSheetOpen(true)
                 }}
-                className="flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm sm:px-3 text-fg-muted transition-colors hover:bg-muted hover:text-fg"
+                className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-2 text-sm sm:px-3 text-fg-muted transition-colors hover:bg-muted hover:text-fg"
               >
                 <History aria-hidden="true" className="size-4" />
-                History
+                {/* Icon only below 640 px (the word for screen readers), so the row fits. */}
+                <span className="sr-only sm:not-sr-only">History</span>
               </button>
             </li>
           )}
