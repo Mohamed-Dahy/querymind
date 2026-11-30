@@ -40,6 +40,7 @@ from querymind.llm.key_check import KeyCheckError
 from querymind.safety.errors import UnsafeSqlError
 from querymind.safety.permissions import NoPermittedTablesError
 from querymind.safety.row_scope import RowScopeInvalidError
+from querymind.scheduler.mailer import MailError
 from querymind.secrets.errors import SecretUnreadableError
 from querymind.store.errors import (
     AccountNotFoundError,
@@ -52,6 +53,9 @@ from querymind.store.errors import (
     ConversationOtherDatabaseError,
     DictionaryEditError,
     DictionaryNotFoundError,
+    EmailCheckInvalidError,
+    EmailCheckLimitError,
+    EmailOffError,
     LastAdminError,
     MemberNotFoundError,
     OnboardingRunningError,
@@ -117,6 +121,10 @@ ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     WatchNotFoundError: (404, "watch_not_found"),  # 8.1
     WatchLimitError: (409, "watch_limit"),
     WatchShapeError: (422, "watch_needs_time_series"),  # 8.2: only a line can be watched
+    EmailCheckInvalidError: (422, "email_check_invalid"),  # 8.3
+    EmailCheckLimitError: (429, "email_check_limit"),
+    EmailOffError: (409, "email_off"),
+    MailError: (502, "email_failed"),
 }
 
 # LLM errors carry the vendor's raw reply (status codes, JSON bodies), so the client gets a

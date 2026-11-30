@@ -34,10 +34,13 @@ from querymind.api.rerun import rerun_for
 from querymind.auth.tokens import AuthUser
 from querymind.db.executor import QueryResult
 from querymind.insights.anomaly import Verdict, detect
+from querymind.insights.change import format_number
 from querymind.insights.charts import ChartSpec, line_points, pick_chart
 from querymind.insights.report import describe_report
+from querymind.scheduler.mailer import Mailer, MailError
 from querymind.store.accounts import Account
 from querymind.store.audit import AuditEntry, AuditStore
+from querymind.store.errors import StoreError
 from querymind.store.row_scope import RowScopeStore
 from querymind.store.table_access import TableAccessStore
 from querymind.store.watches import ItemKind, Watch
@@ -74,6 +77,12 @@ class RecordsRuns(Protocol):
     ) -> None: ...
 
 
+class ChecksEmails(Protocol):
+    """Whether an address is checked (store/email_checks.py EmailCheckStore, or a test fake)."""
+
+    def checked(self, user_id: UUID) -> datetime | None: ...
+
+
 class FindsAccounts(Protocol):
     """The owner's account today (store/accounts.py AccountStore, or a test fake)."""
 
@@ -103,6 +112,9 @@ class WatchRunner:
         scopes: RowScopeStore | None = None,
         audit: AuditStore | None = None,
         accounts: FindsAccounts | None = None,
+        mailer: Mailer | None = None,
+        emails: ChecksEmails | None = None,
+        app_base_url: str = "http://localhost:5173",
     ) -> None:
         self._watches = watches
         self._pipeline = pipeline
@@ -111,6 +123,9 @@ class WatchRunner:
         self._scopes = scopes
         self._audit = audit
         self._accounts = accounts
+        self._mailer = mailer
+        self._emails = emails
+        self._app_base_url = app_base_url.rstrip("/")
 
     def run(self, watch: Watch, now: datetime) -> RunResult:
         """A scheduled run: as the owner, with their role of today."""
@@ -143,7 +158,9 @@ class WatchRunner:
         value: float | None = None
         fired = False
         if watch.kind == "alert":
-            status, fired = self._check(watch, result, chart)
+            status, fired, email = self._check(watch, result, chart)
+            if email is not None:
+                self._email(watch, user, f"Unusual value: {watch.name}", email)
         else:
             report = describe_report(watch.name, result, chart, previous=watch.last_value)
             self._watches.add_item(
@@ -154,6 +171,7 @@ class WatchRunner:
                 numbers={"value": report.value},
             )
             status, value = report.headline, report.value
+            self._email(watch, user, watch.name, report.short)
         self._watches.record_run(watch.id, at=now, status=status, failures=0, value=value)
         self._write_audit(
             watch,
@@ -165,13 +183,16 @@ class WatchRunner:
         )
         return RunResult(status=status, fired=fired)
 
-    def _check(self, watch: Watch, result: QueryResult, chart: ChartSpec) -> tuple[str, bool]:
-        """An alert: is the newest point of any line unusual? Returns (status, fired)."""
+    def _check(
+        self, watch: Watch, result: QueryResult, chart: ChartSpec
+    ) -> tuple[str, bool, str | None]:
+        """An alert: is the newest point of any line unusual? Returns (status, fired, the email's
+        line when it fired)."""
         if chart.kind != "line":
-            return "Nothing to check: the answer is no longer a line over time.", False
+            return "Nothing to check: the answer is no longer a line over time.", False, None
         if result.truncated:
             # The row limit may have cut off the newest points: checking the rest would be wrong.
-            return "Too many rows to check: the row limit cut off the newest points.", False
+            return "Too many rows to check: the row limit cut off the newest points.", False, None
         verdicts: list[tuple[str, str, Verdict]] = []
         for column in chart.series:
             points = line_points(result, chart, column)
@@ -179,7 +200,7 @@ class WatchRunner:
             verdicts.append((result.columns[column], newest, detect(points)))
         unusual = [(name, at, v) for name, at, v in verdicts if v.fired]
         if not unusual:
-            return f"Normal: {verdicts[0][2].reason}", False
+            return f"Normal: {verdicts[0][2].reason}", False, None
         body = " ".join(f"{name} on {at}: {v.reason}" for name, at, v in unusual)
         self._watches.add_item(
             watch,
@@ -200,7 +221,35 @@ class WatchRunner:
                 ]
             },
         )
-        return f"Unusual value: {body}", True
+        # The email names the column (the answer's own words) and the numbers, never a value from
+        # the rows such as the point's label.
+        email = f"{watch.name}: an unusual value. " + " ".join(
+            f"{name} is {format_number(v.value or 0)}, usually about "
+            f"{format_number(v.expected or 0)}."
+            for name, _, v in unusual
+        )
+        return f"Unusual value: {body}", True, email
+
+    def _email(self, watch: Watch, user: AuthUser, subject: str, line: str) -> None:
+        """Email the owner, when the watch asks for it, email is on, and their address is
+        checked (8.3). A failure is logged: the inbox item is already written."""
+        if not watch.email or self._mailer is None or not self._mailer.enabled:
+            return
+        try:
+            if self._emails is None or self._emails.checked(user.user_id) is None:
+                return
+            self._mailer.send(
+                user.email,
+                subject,
+                f"{line}\n\n"
+                f"See it in QueryMind: {self._app_base_url}/alerts\n\n"
+                f'You get this because you asked QueryMind to watch "{watch.name}". '
+                "To stop it, delete the watch on the Alerts page.\n",
+            )
+        except (MailError, StoreError) as exc:
+            logger.warning(
+                "watch email not sent", extra={"watch_id": str(watch.id), "error": str(exc)}
+            )
 
     def _failed(
         self, watch: Watch, user: AuthUser, now: datetime, exc: Exception, started: float

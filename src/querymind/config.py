@@ -97,6 +97,18 @@ class Settings(BaseSettings):
     # Off: watches are kept but don't run (e.g. a second API copy you want to keep quiet).
     scheduler_enabled: bool = True
     scheduler_interval_seconds: int = Field(default=60, ge=5, le=3600)
+    # Email (8.3): alerts and reports by email, and the link that checks an address. No SMTP_HOST:
+    # email is off (the inbox still works). The password is a secret like the others.
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from: str = "QueryMind <alerts@localhost>"
+    smtp_starttls: bool = (
+        True  # encrypt the connection (port 587); false only for a local test server
+    )
+    # Where the web app is, for links in emails (the check link, "Open Alerts").
+    app_base_url: str = "http://localhost:5173"
     # Onboarding (5.10): at most this many tables are described per run, one LLM call each on the
     # workspace's own key. Tables beyond it still work, without a description.
     onboarding_max_tables: int = Field(default=100, ge=1, le=1000)
@@ -268,6 +280,11 @@ class Settings(BaseSettings):
         if not self.secrets_key:
             raise ConfigError("SECRETS_KEY is not set: the secrets store needs it (.env.example)")
         return self.secrets_key
+
+    @property
+    def email_enabled(self) -> bool:
+        """Whether email is sent (8.3): only with an SMTP server configured."""
+        return self.smtp_host is not None
 
     @property
     def history_enabled(self) -> bool:

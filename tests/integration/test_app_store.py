@@ -51,6 +51,7 @@ APP_TABLES = (
     "connections",  # 5.9
     "watches",  # 8.1: holds SQL and schedules
     "inbox",  # 8.1
+    "email_checks",  # 8.3: hashes of email check links
 )
 REPLY = {
     "kind": "answer",

@@ -81,3 +81,15 @@ class WatchLimitError(StoreError):
 class WatchShapeError(StoreError):
     """Only an answer drawn as a line over time can be watched for unusual values (8.2). Safe
     to show."""
+
+
+class EmailCheckInvalidError(StoreError):
+    """An email check link that is wrong, used, expired or someone else's (8.3). Safe to show."""
+
+
+class EmailCheckLimitError(StoreError):
+    """Too many check links asked for in the last hour (8.3). Safe to show."""
+
+
+class EmailOffError(StoreError):
+    """This server has no SMTP set up, so no email can be sent or checked (8.3). Safe to show."""

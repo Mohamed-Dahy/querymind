@@ -184,5 +184,21 @@
   "watch_needs_time_series": {
     "status": 422,
     "message": "Only an answer drawn as a line over time can be watched for unusual values. Schedule a report for this one instead."
+  },
+  "email_check_invalid": {
+    "status": 422,
+    "message": "This link doesn't work: it was already used, it expired, or it isn't yours."
+  },
+  "email_check_limit": {
+    "status": 429,
+    "message": "3 links were sent in the last hour. Use the newest one, or ask again later."
+  },
+  "email_off": {
+    "status": 409,
+    "message": "Email isn't set up on this server, so there is nothing to check."
+  },
+  "email_failed": {
+    "status": 502,
+    "message": "Email not sent: SMTPServerDisconnected"
   }
 }

@@ -76,6 +76,7 @@ Audit = Annotated[AuditStore | None, Depends(get_audit)]
 
 
 def get_runner(
+    request: Request,
     watches: Watches,
     pipeline: Pipeline,
     pipelines: Pipelines,
@@ -91,6 +92,10 @@ def get_runner(
         access=access,
         scopes=scopes,
         audit=audit,
+        # 8.3: the same email as a scheduled run (absent in a test app: no email).
+        mailer=getattr(request.app.state, "mailer", None),
+        emails=getattr(request.app.state, "email_checks", None),
+        app_base_url=getattr(request.app.state, "app_base_url", "http://localhost:5173"),
     )
 
 

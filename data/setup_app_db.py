@@ -381,6 +381,25 @@ TABLES = (
     CREATE INDEX IF NOT EXISTS inbox_per_user
         ON {SCHEMA}.inbox (user_id, workspace_id, created_at DESC)
     """,
+    # --- The email check (8.3): email goes only to an address its owner proved is theirs. ---
+    # Sign-up doesn't check addresses (open sign-up), so a scheduled report could otherwise be sent
+    # to anyone's inbox. NULL = not checked.
+    f"ALTER TABLE {SCHEMA}.users ADD COLUMN IF NOT EXISTS email_checked_at timestamptz",
+    # Only each link's token hash, like refresh tokens: a database leak gives no working link.
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.email_checks (
+        token_hash text PRIMARY KEY CHECK (char_length(token_hash) = 64),
+        user_id uuid NOT NULL REFERENCES {SCHEMA}.users (id) ON DELETE CASCADE,
+        email text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL,
+        used_at timestamptz
+    )
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS email_checks_per_user
+        ON {SCHEMA}.email_checks (user_id, created_at DESC)
+    """,
 )
 
 

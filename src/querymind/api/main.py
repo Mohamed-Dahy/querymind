@@ -34,6 +34,7 @@ from querymind.api.boards import router as boards_router
 from querymind.api.connections import router as connections_router
 from querymind.api.conversations import router as conversations_router
 from querymind.api.deps import AnswersQuestions, ManagesConversations, StreamsAnswers
+from querymind.api.email_check import router as email_check_router
 from querymind.api.errors import ERROR_MAP, INTERNAL_ERROR, error_response
 from querymind.api.evals import EvalsData, create_evals
 from querymind.api.evals import router as evals_router
@@ -56,6 +57,7 @@ from querymind.llm import create_embedding_provider, create_llm_provider
 from querymind.llm.workspace import WorkspaceLLMs
 from querymind.logging_setup import configure_logging
 from querymind.scheduler.loop import SchedulerLoop
+from querymind.scheduler.mailer import Mailer, create_mailer
 from querymind.scheduler.runner import WatchRunner
 from querymind.secrets.store import LocalSecretStore
 from querymind.semantic.onboarding import Onboarder
@@ -63,6 +65,7 @@ from querymind.store.accounts import AccountStore
 from querymind.store.audit import AuditStore
 from querymind.store.connections import ConnectionStore
 from querymind.store.conversations import ConversationStore, create_store, load_history
+from querymind.store.email_checks import EmailCheckStore
 from querymind.store.llm_keys import LLMKeyStore
 from querymind.store.members import MemberStore
 from querymind.store.onboarding import OnboardingStore
@@ -93,6 +96,8 @@ def create_app(
     row_scopes: RowScopeStore | None = None,
     members: MemberStore | None = None,
     watches: WatchStore | None = None,
+    email_checks: EmailCheckStore | None = None,
+    mailer: Mailer | None = None,
     allow_private_databases: bool = False,
 ) -> FastAPI:
     """Build the app. Pass `pipeline` (and the others) in tests; leave `pipeline` out to build the
@@ -123,6 +128,8 @@ def create_app(
             app.state.row_scopes = row_scopes
             app.state.members = members
             app.state.watches = watches  # 8.1; tests never start the scheduler's loop
+            app.state.email_checks = email_checks  # 8.3
+            app.state.mailer = mailer
             app.state.allow_private_databases = allow_private_databases
         else:
             configure_logging()
@@ -200,6 +207,10 @@ def create_app(
             )
             # 8.1: watches and the inbox; the loop runs the due ones as their owners.
             app.state.watches = WatchStore(settings, connect=app_db)
+            # 8.3: email (off without SMTP_HOST), and the check that an address is its owner's.
+            app.state.mailer = create_mailer(settings)
+            app.state.email_checks = EmailCheckStore(settings, connect=app_db)
+            app.state.app_base_url = settings.app_base_url
             if settings.scheduler_enabled:
                 scheduler = SchedulerLoop(
                     app.state.watches,
@@ -211,6 +222,9 @@ def create_app(
                         scopes=app.state.row_scopes,
                         audit=app.state.audit,
                         accounts=app.state.accounts,
+                        mailer=app.state.mailer,
+                        emails=app.state.email_checks,
+                        app_base_url=settings.app_base_url,
                     ),
                     interval_seconds=settings.scheduler_interval_seconds,
                 )
@@ -241,6 +255,7 @@ def create_app(
     app.include_router(router)
     app.include_router(boards_router)  # 7.3
     app.include_router(auth_router)
+    app.include_router(email_check_router)  # 8.3
     app.include_router(admin_router)
     app.include_router(llm_keys_router)
     app.include_router(connections_router)
