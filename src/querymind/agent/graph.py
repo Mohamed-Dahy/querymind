@@ -74,8 +74,9 @@ from querymind.agent.schemas import AnswerSummary, SanityWarning, SqlAttempt, Tu
 from querymind.agent.sql_generator import generate_sql, repair_sql
 from querymind.agent.state import AgentContext, AgentState, require
 from querymind.agent.summarizer import fallback_answer, summarize
-from querymind.db.errors import QueryExecutionError, QueryTimeoutError
+from querymind.db.errors import QueryExecutionError, QueryTimeoutError, QueryTooHeavyError
 from querymind.db.executor import execute_query
+from querymind.db.query_cost import cost_limits
 from querymind.db.schema import estimate_tokens
 from querymind.insights.change import shape_problem
 from querymind.llm import LLMError
@@ -218,6 +219,7 @@ def _run_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
                     query,
                     timeout_seconds=settings.query_timeout_seconds,
                     row_scope=runtime.context.row_scope,  # 5.3: the database filters the rows
+                    cost_limits=cost_limits(settings),  # 9.4: refuse a far too heavy query
                 )
             )
     except FIXABLE_ERRORS as exc:
@@ -357,6 +359,8 @@ def failed_attempt(sql: str, exc: Exception) -> SqlAttempt:
     """Record a fixable failure: a message for people, a detail for the LLM."""
     if isinstance(exc, UnsafeSqlError):
         return SqlAttempt(sql=sql, error_kind="unsafe", message=exc.reason, detail=exc.reason)
+    if isinstance(exc, QueryTooHeavyError):  # before its parent, QueryExecutionError
+        return SqlAttempt(sql=sql, error_kind="too_heavy", message=str(exc), detail=exc.detail)
     if isinstance(exc, QueryExecutionError):
         return SqlAttempt(sql=sql, error_kind="db_error", message=str(exc), detail=exc.detail)
     return SqlAttempt(sql=sql, error_kind="timeout", message=str(exc), detail=str(exc))

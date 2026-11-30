@@ -8,6 +8,7 @@ export const ERROR_TITLES = {
   invalid_request: "That question can't be sent.",
   query_timeout: 'The query took too long.',
   query_failed: "The database couldn't run the query.",
+  query_too_heavy: 'The query would be too heavy for the database.',
   db_unavailable: "The database isn't reachable right now.",
   conversation_not_found: 'Conversation not found.',
   turn_not_found: "This question can't be run again.",

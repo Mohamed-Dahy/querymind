@@ -10,6 +10,8 @@ Safety layers applied here, on top of the validator (CLAUDE.md §8.1 and §8.3):
   - `SET LOCAL statement_timeout` stops long queries (and is reset when the transaction ends);
   - `querymind.scope` is set for this transaction only: whose rows the database's row-level
     security policies let through (5.3, safety/row_scope.py; None = every row);
+  - the planner's estimate is checked first (9.4, db/query_cost.py): a far too heavy query is
+    refused before it runs, a heavy one is flagged for a warning;
   - a server-side cursor sends at most `max_rows + 1` rows over the network, whatever the SQL;
   - psycopg errors become our own QueryError types with short, user-safe messages.
 """
@@ -23,9 +25,10 @@ from typing import Literal
 
 import psycopg
 from psycopg import errors, sql
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from querymind.db.errors import QueryExecutionError, QueryTimeoutError
+from querymind.db.errors import QueryExecutionError, QueryTimeoutError, QueryTooHeavyError
+from querymind.db.query_cost import CostLimits, QueryCost, explain, judge
 from querymind.safety.row_scope import SCOPE_SETTING, RowScope, scope_value
 from querymind.safety.sql_validator import ValidatedQuery
 
@@ -73,6 +76,11 @@ class QueryResult(BaseModel):
     # One kind per column (7.1), from the database's types. Empty when the result wasn't read
     # from a cursor (tests, old saved data): then charts guess from the values instead.
     column_kinds: list[ColumnKind] = []
+    # The planner's estimate (9.4), when it was checked; for the log and the audit. `heavy` is
+    # set when it was above the warning line: the user is told it may be slow. Neither is part
+    # of the result's JSON (`exclude`): they describe the query, not its rows.
+    query_cost: QueryCost | None = Field(default=None, exclude=True)
+    heavy: bool = Field(default=False, exclude=True)
 
 
 def execute_query(
@@ -81,14 +89,17 @@ def execute_query(
     *,
     timeout_seconds: int,
     row_scope: RowScope = None,
+    cost_limits: CostLimits | None = None,
 ) -> QueryResult:
     """Run `query` on `conn` (a read-only connection) and return its rows as JSON-safe values.
 
     `row_scope` (5.3): the rows this user may see, for the database's row-level security; None =
     every row (evals, scripts, an admin). The API always passes the user's own.
+    `cost_limits` (9.4): check the planner's estimate first; None = no check (scripts, tests).
 
     Raises:
         TypeError: `query` is not a ValidatedQuery (e.g. a plain SQL string).
+        QueryTooHeavyError: the estimate is above `cost_limits.refuse_above`; nothing ran.
         QueryTimeoutError: it ran longer than `timeout_seconds`.
         QueryExecutionError: Postgres reported any other error.
     """
@@ -97,6 +108,7 @@ def execute_query(
         raise TypeError(f"execute_query needs a ValidatedQuery, got {type(query).__name__}")
 
     started = time.perf_counter()
+    cost: QueryCost | None = None
     try:
         # One transaction per query: committed if it works, rolled back on any error, so the
         # connection is clean for the next query either way.
@@ -111,6 +123,11 @@ def execute_query(
             # come from the connection's default or from an earlier query. `true` = local to
             # this transaction; the value is a parameter, never part of the SQL text.
             conn.execute("SELECT set_config(%s, %s, true)", (SCOPE_SETTING, scope_value(row_scope)))
+            # 9.4: after the scope (row security changes the plan), before anything runs.
+            if cost_limits is not None:
+                cost = _estimate(conn, query)
+                if cost is not None and judge(cost, cost_limits) == "refuse":
+                    raise _too_heavy(cost)
             # A *named* cursor lives on the server (DECLARE ... CURSOR): rows only cross the
             # network when we fetch them, so we never receive more than max_rows + 1.
             with conn.cursor(name="querymind_result") as cursor:
@@ -118,6 +135,12 @@ def execute_query(
                 raw_rows = cursor.fetchmany(query.max_rows + 1)
                 columns = [column.name for column in cursor.description or []]
                 kinds = [kind_of(column.type_code) for column in cursor.description or []]
+    except QueryTooHeavyError:
+        logger.warning(
+            "query refused as too heavy",
+            extra={"sql": query.sql, "total_cost": cost.total_cost if cost else None},
+        )
+        raise
     except errors.QueryCanceled as exc:
         logger.warning("query timed out", extra={"sql": query.sql, "timeout_s": timeout_seconds})
         raise QueryTimeoutError(
@@ -140,6 +163,7 @@ def execute_query(
             "row_count": len(rows),
             "truncated": truncated,
             "duration_ms": duration_ms,
+            "total_cost": cost.total_cost if cost else None,
         },
     )
     return QueryResult(
@@ -149,6 +173,30 @@ def execute_query(
         truncated=truncated,
         duration_ms=duration_ms,
         column_kinds=kinds,
+        query_cost=cost,
+        heavy=cost is not None and cost_limits is not None and judge(cost, cost_limits) == "warn",
+    )
+
+
+def _estimate(conn: psycopg.Connection, query: ValidatedQuery) -> QueryCost | None:
+    """The planner's estimate, or None if its reply can't be read (then the query runs unchecked,
+    still under the timeout: an odd EXPLAIN mustn't block every answer). Database errors are
+    raised: the query itself would fail the same way."""
+    try:
+        return explain(conn, query)
+    except ValueError as exc:
+        logger.warning("query cost unknown", extra={"reason": str(exc)})
+        return None
+
+
+def _too_heavy(cost: QueryCost) -> QueryTooHeavyError:
+    """The refusal: a message for people, and a detail that tells the LLM how to fix it."""
+    rows = f"{cost.plan_rows:,}"
+    return QueryTooHeavyError(
+        "The query would take too much work on the database, so it wasn't run.",
+        detail=f"The planner estimates a cost of {cost.total_cost:,.0f} and {rows} result rows, "
+        "far above the limit: probably a missing join condition (a cross join). Join every table "
+        "on its key, filter, or aggregate before returning rows.",
     )
 
 

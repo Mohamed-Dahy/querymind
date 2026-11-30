@@ -25,6 +25,7 @@ from querymind.agent.state import MAX_HISTORY_TURNS, AgentState, keep_last_turns
 from querymind.config import Settings
 from querymind.db.errors import QueryExecutionError
 from querymind.db.executor import QueryResult
+from querymind.db.query_cost import CostLimits
 from querymind.db.schema import Column, SchemaInfo, Table, describe_schema
 from querymind.llm import LLMProviderError
 from querymind.llm.fake import FakeLLMProvider, FakeResponse
@@ -79,6 +80,7 @@ class StubExecutor:
         self.queries: list[ValidatedQuery] = []
         self.replies: deque[QueryResult | Exception] = deque()
         self.scopes: list[tuple[str, ...] | None] = []  # the row scope of each query (5.3)
+        self.cost_limits: list[CostLimits | None] = []  # the cost check asked for (9.4)
 
     def __call__(
         self,
@@ -87,8 +89,10 @@ class StubExecutor:
         *,
         timeout_seconds: int,
         row_scope: tuple[str, ...] | None = None,
+        cost_limits: CostLimits | None = None,
     ) -> QueryResult:
         self.queries.append(query)
+        self.cost_limits.append(cost_limits)
         self.scopes.append(row_scope)
         reply = self.replies.popleft() if self.replies else TOP_CUSTOMERS
         if isinstance(reply, Exception):

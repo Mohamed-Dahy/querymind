@@ -23,6 +23,7 @@ from querymind.db.errors import (
     NoReadableTablesError,
     QueryExecutionError,
     QueryTimeoutError,
+    QueryTooHeavyError,
     RemoteLoginError,
     RemoteTlsError,
     RemoteUnreachableError,
@@ -75,6 +76,7 @@ logger = logging.getLogger(__name__)
 ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     UnsafeSqlError: (422, "unsafe_sql"),
     QueryTimeoutError: (504, "query_timeout"),
+    QueryTooHeavyError: (422, "query_too_heavy"),  # before its parent, below
     QueryExecutionError: (502, "query_failed"),
     DatabaseUnavailableError: (503, "db_unavailable"),
     LLMRateLimitError: (429, "llm_rate_limited"),

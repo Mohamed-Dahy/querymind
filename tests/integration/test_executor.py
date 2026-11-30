@@ -3,8 +3,10 @@
 import psycopg
 import pytest
 
-from querymind.db.errors import QueryExecutionError, QueryTimeoutError
+from querymind.config import get_settings
+from querymind.db.errors import QueryExecutionError, QueryTimeoutError, QueryTooHeavyError
 from querymind.db.executor import execute_query
+from querymind.db.query_cost import cost_limits
 from querymind.db.schema import introspect_schema
 from querymind.safety import sql_validator
 from querymind.safety.sql_validator import ValidatedQuery, validate_sql
@@ -142,3 +144,41 @@ def test_writes_fail_even_without_the_validator(
     assert info.value.detail == stopped_by
     result = execute_query(ro_conn, validated("SELECT count(*) FROM orders"), timeout_seconds=5)
     assert result.rows == [[830]]  # nothing was deleted
+
+
+# --- The query cost check (9.4), with the real planner -------------------------------------------
+
+CROSS_JOIN_TOTAL = "SELECT count(*) FROM orders, order_details AS a, order_details AS b"
+
+
+def test_a_cross_join_counted_in_full_is_refused_before_it_runs(
+    ro_conn: psycopg.Connection,
+) -> None:
+    limits = cost_limits(get_settings())
+    assert limits is not None
+    with pytest.raises(QueryTooHeavyError):
+        execute_query(ro_conn, validated(CROSS_JOIN_TOTAL), timeout_seconds=5, cost_limits=limits)
+    # Refused at once, not after the timeout, and the connection is still usable.
+    assert execute_query(ro_conn, validated("SELECT 1"), timeout_seconds=5).rows == [[1]]
+
+
+def test_a_normal_query_has_a_small_estimate(ro_conn: psycopg.Connection) -> None:
+    limits = cost_limits(get_settings())
+    result = execute_query(
+        ro_conn, validated("SELECT count(*) FROM orders"), timeout_seconds=5, cost_limits=limits
+    )
+    assert result.rows == [[830]]
+    assert result.query_cost is not None and 0 < result.query_cost.total_cost < 1_000
+    assert not result.heavy
+
+
+def test_listing_rows_of_a_cross_join_is_cheap_because_the_limit_stops_it(
+    ro_conn: psycopg.Connection,
+) -> None:
+    result = execute_query(
+        ro_conn,
+        validated("SELECT * FROM orders, order_details"),
+        timeout_seconds=5,
+        cost_limits=cost_limits(get_settings()),
+    )
+    assert result.row_count == 100

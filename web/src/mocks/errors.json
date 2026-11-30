@@ -15,6 +15,10 @@
     "status": 502,
     "message": "The database could not run the query: column \"unit_cost\" does not exist"
   },
+  "query_too_heavy": {
+    "status": 422,
+    "message": "The query would take too much work on the database, so it wasn't run."
+  },
   "db_unavailable": {
     "status": 503,
     "message": "Could not connect to the database. Please try again later."

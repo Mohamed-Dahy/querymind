@@ -74,8 +74,14 @@ from querymind.agent.schemas import (
 from querymind.agent.state import CHECKPOINT_TYPES, AgentContext, AgentState, new_turn, require
 from querymind.config import ConfigError, Settings
 from querymind.db.connection import connect_readonly
-from querymind.db.errors import DatabaseUnavailableError, QueryExecutionError, QueryTimeoutError
+from querymind.db.errors import (
+    DatabaseUnavailableError,
+    QueryExecutionError,
+    QueryTimeoutError,
+    QueryTooHeavyError,
+)
 from querymind.db.executor import QueryResult, execute_query
+from querymind.db.query_cost import cost_limits
 from querymind.db.schema import SchemaInfo, read_row_counts, read_schema
 from querymind.insights.board import BoardPlan, plan_board
 from querymind.insights.change import ChangeRequest
@@ -396,6 +402,7 @@ class Pipeline:
                         query,
                         timeout_seconds=self._settings.query_timeout_seconds,
                         row_scope=row_scope,
+                        cost_limits=cost_limits(self._settings),  # 9.4, as for a question
                     )
                 )
         except Exception as exc:
@@ -793,6 +800,10 @@ class Pipeline:
                 "sql": _last_sql(state),  # validated, if it got that far
                 "outcome": outcome,
                 "row_count": result.row_count if result else None,
+                # 9.4: the planner's estimate for the query whose rows we have (None: unchecked).
+                "query_cost": (
+                    result.query_cost.total_cost if result and result.query_cost else None
+                ),
                 # Queries tried, and why each failed (or suspicious) one was retried.
                 "sql_attempts": _queries_run(state),
                 "attempt_errors": [f"{a.error_kind}: {a.detail}" for a in failed],
@@ -863,6 +874,8 @@ def _error_from(attempt: SqlAttempt) -> Exception:
     """The exception for a failed attempt, so the API maps it exactly as before (422/502/504)."""
     if attempt.error_kind == "unsafe":
         return UnsafeSqlError(attempt.message)
+    if attempt.error_kind == "too_heavy":
+        return QueryTooHeavyError(attempt.message, detail=attempt.detail)
     if attempt.error_kind == "db_error":
         return QueryExecutionError(attempt.message, detail=attempt.detail)
     if attempt.error_kind == "timeout":

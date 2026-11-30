@@ -66,6 +66,9 @@ def database_settings(settings: Settings) -> Settings:
             "semantic_layer_paths": [],
             "schema_retrieval": "auto",
             "retrieval_mode": "keyword",
+            # 9.4: warn only. Planner units depend on each database's size and statistics, and a
+            # refusal would spend the workspace's key on repairs of a query that may be fine.
+            "query_cost_max": None,
         }
     )
 

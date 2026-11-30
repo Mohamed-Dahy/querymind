@@ -12,6 +12,8 @@ one, without knowing the answer:
 - `negative_total`: a negative number in a total-like column (revenue, quantity, price...).
 - `absurd_magnitude`: a number of a trillion or more: far beyond any value in this kind of
   database, typically sums multiplied by a bad join.
+- `heavy_query` (9.4): the planner expected a lot of work (db/query_cost.py). Not a sign of a
+  wrong answer, so it doesn't lower the confidence (agent/confidence.py): only "it may be slow".
 
 The first two get one repair (`RETRY_CODES`): the LLM sees the warning and can fix the query,
 or return the same one if the result is truly right. The others are only shown to the user.
@@ -83,7 +85,20 @@ def check_result(result: QueryResult) -> list[SanityWarning]:
                     detail=f"Column {column} has values of 1e12 or more.",
                 )
             )
+    if result.heavy:
+        warnings.append(_heavy(result))
     return warnings
+
+
+def _heavy(result: QueryResult) -> SanityWarning:
+    estimate = result.query_cost
+    rows = f" (about {estimate.plan_rows:,} rows expected)" if estimate else ""
+    return SanityWarning(
+        code="heavy_query",
+        message=f"This query is heavy for the database{rows}, so asking again may be slow.",
+        detail="The planner expected a lot of work. If the question allows it, filter or "
+        "aggregate more; otherwise return the same query.",
+    )
 
 
 def _duplicate_rows(rows: Sequence[Sequence[JsonValue]]) -> int:

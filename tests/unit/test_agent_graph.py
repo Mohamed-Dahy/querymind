@@ -17,8 +17,14 @@ from querymind.agent.graph import build_graph
 from querymind.agent.schemas import AnswerSummary, Clarification, SqlAttempt, SqlDraft
 from querymind.agent.state import AgentContext, AgentState
 from querymind.config import Settings
-from querymind.db.errors import DatabaseUnavailableError, QueryExecutionError, QueryTimeoutError
+from querymind.db.errors import (
+    DatabaseUnavailableError,
+    QueryExecutionError,
+    QueryTimeoutError,
+    QueryTooHeavyError,
+)
 from querymind.db.executor import QueryResult
+from querymind.db.query_cost import CostLimits
 from querymind.llm import LLMOutputError, LLMProviderError
 from querymind.llm.fake import FakeLLMProvider
 from querymind.safety.sql_validator import ValidatedQuery
@@ -65,6 +71,7 @@ class StubExecutor:
         self.queries: list[ValidatedQuery] = []
         self.replies: deque[QueryResult | Exception] = deque()
         self.scopes: list[tuple[str, ...] | None] = []  # the row scope of each query (5.3)
+        self.cost_limits: list[CostLimits | None] = []  # the cost check asked for (9.4)
 
     def __call__(
         self,
@@ -73,8 +80,10 @@ class StubExecutor:
         *,
         timeout_seconds: int,
         row_scope: tuple[str, ...] | None = None,
+        cost_limits: CostLimits | None = None,
     ) -> QueryResult:
         self.queries.append(query)
+        self.cost_limits.append(cost_limits)
         self.scopes.append(row_scope)
         reply = self.replies.popleft() if self.replies else RESULT
         if isinstance(reply, Exception):
@@ -436,3 +445,31 @@ def test_a_failed_repair_keeps_the_tables_of_the_query_it_kept(executor: StubExe
     final = build_graph().invoke(START, context=context(llm))
 
     assert final["tables_used"] == ["orders"]
+
+
+# --- The query cost check (9.4) ---------------------------------------------------------------
+
+
+def test_the_cost_limits_from_the_settings_reach_the_executor(executor: StubExecutor) -> None:
+    build_graph().invoke(START, context=context(answering_llm()))
+    assert executor.cost_limits == [CostLimits(warn_above=100_000, refuse_above=10_000_000)]
+
+
+def test_a_too_heavy_query_is_sent_back_and_fixed(executor: StubExecutor) -> None:
+    detail = "The planner estimates a cost of 9,000,000,000: probably a missing join condition."
+    executor.replies.append(QueryTooHeavyError("Too much work.", detail=detail))
+    llm = FakeLLMProvider([draft("SELECT 1 AS n FROM orders, customers"), GOOD, "91."])
+    final = build_graph().invoke(START, context=context(llm))
+
+    assert final["result"] == RESULT
+    (attempt,) = final["attempts"]
+    assert attempt.error_kind == "too_heavy"
+    assert detail in llm.calls[1].prompt  # the repair sees why
+
+
+def test_a_heavy_result_is_answered_with_a_warning_and_no_repair(executor: StubExecutor) -> None:
+    executor.replies.append(RESULT.model_copy(update={"heavy": True}))
+    llm = FakeLLMProvider([GOOD, "91."])
+    final = build_graph().invoke(START, context=context(llm))
+    assert [w.code for w in final["warnings"]] == ["heavy_query"]
+    assert final.get("attempts", []) == []

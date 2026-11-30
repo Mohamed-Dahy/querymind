@@ -129,6 +129,13 @@ class Settings(BaseSettings):
     max_rows: int = Field(default=1000, gt=0, le=100_000)
     # How many SQL queries the agent may try per question: the first + repairs after an error.
     max_sql_attempts: int = Field(default=3, ge=1, le=5)
+    # 9.4: the planner's estimate (EXPLAIN, in its own units) is checked before each query runs.
+    # Above `query_cost_warn` the answer says it may be slow; above `query_cost_max` the query is
+    # refused and repaired. Users' own databases only warn (agent/registry.py: their units differ).
+    # Northwind's answers cost under 1,000; a 3-table cross join counted in full, about 30 million.
+    query_cost_check: bool = True
+    query_cost_warn: float = Field(default=100_000, gt=0)
+    query_cost_max: float | None = Field(default=10_000_000, gt=0)
 
     # --- Semantic layer (3.1, 3.2) ---
     # Business definitions shown to the LLM (metrics, synonyms, joins), one file per part of the

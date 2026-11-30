@@ -25,6 +25,11 @@ class QueryExecutionError(QueryError):
         self.detail = detail
 
 
+class QueryTooHeavyError(QueryExecutionError):
+    """Refused before running (9.4): the planner expects far more work than any answer should take
+    (usually a missing join condition). Like a database error, the agent can repair it."""
+
+
 # --- Users' own databases (5.9). Every message is safe to show: it says what to fix, never
 # more than the user already knows (no internal addresses, no server replies). ---
 
