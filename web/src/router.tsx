@@ -8,6 +8,7 @@ import { AppShell } from '@/layout/AppShell'
 import { CanvasPage } from '@/pages/CanvasPage'
 import {
   LazyAblationsPage,
+  LazyAlertsPage,
   LazyAuditSettings,
   LazyEvalsPage,
   LazyExplorePage,
@@ -104,6 +105,15 @@ export const routes: RouteObject[] = [
           </RequireLogin>
         ),
         handle: { title: 'Data explorer' } satisfies RouteHandle,
+      },
+      {
+        path: 'alerts',
+        element: (
+          <RequireLogin>
+            <LazyAlertsPage />
+          </RequireLogin>
+        ),
+        handle: { title: 'Alerts' } satisfies RouteHandle,
       },
       {
         path: 'evals',

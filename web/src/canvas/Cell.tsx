@@ -14,6 +14,7 @@ import { ClarificationCell } from './ClarificationCell'
 import { ErrorCell } from './ErrorCell'
 import { RefusalCell } from './RefusalCell'
 import { SaveQuestionButton } from './SaveQuestionButton'
+import { WatchActions } from './WatchActions'
 import type { Cell as CellData } from './state'
 
 // Loaded with the first answer, not with the page: the tabs and tooltip it uses (Radix) then stay
@@ -204,6 +205,8 @@ function CellBody({
                 {standalone !== null && (
                   <SaveQuestionButton cellId={cell.id} question={standalone} />
                 )}
+                {/* 8.1: a fresh answer carries its saved turn; a reopened one has it from history. */}
+                <WatchActions reply={reply} turn={reply.turn ?? cell.saved?.n} cellId={cell.id} />
               </>
             }
           />

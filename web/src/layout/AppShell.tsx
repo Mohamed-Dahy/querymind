@@ -1,4 +1,5 @@
 import {
+  Bell,
   Database,
   Gauge,
   LayoutGrid,
@@ -13,6 +14,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router'
 
 import { useAuthStatus } from '@/api/session'
+import { useInbox } from '@/api/watches'
 import { UserMenu } from '@/auth/UserMenu'
 import { CanvasProvider } from '@/canvas/CanvasProvider'
 import { useNewConversation } from '@/canvas/useConversation'
@@ -219,7 +221,41 @@ function usePalette(enabled: boolean) {
   return { open, loaded, opener, setOpen, show }
 }
 
-/** The left rail (a row on phones): the three areas, then the history (logged in only). */
+/**
+ * Alerts (U7.8), logged in only: its link with how many inbox items are unread, asked again every
+ * minute. The count is in the link's name too ("Alerts, 2 unread"), not only a number in a dot.
+ */
+function AlertsLink({ current }: { current: boolean }) {
+  const unread = useInbox().data?.unread ?? 0
+  return (
+    <li>
+      <Link
+        to="/alerts"
+        // The count in words; starts with what is seen, so voice control's "click Alerts" works.
+        aria-label={unread > 0 ? `Alerts, ${unread} unread` : undefined}
+        aria-current={current ? 'page' : undefined}
+        className={cn(
+          'relative flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm transition-colors sm:px-3',
+          current ? 'font-medium text-fg' : 'text-fg-muted hover:bg-muted hover:text-fg',
+        )}
+      >
+        {current && <NavIndicator />}
+        <Bell aria-hidden="true" className={cn('relative size-4', current && 'text-signal')} />
+        <span className="relative">Alerts</span>
+        {unread > 0 && (
+          <span
+            aria-hidden="true"
+            className="relative ml-auto rounded-full bg-signal px-1.5 text-xs font-semibold text-on-signal tabular-nums"
+          >
+            {unread}
+          </span>
+        )}
+      </Link>
+    </li>
+  )
+}
+
+/** The left rail (a row on phones): the three areas and Alerts, then the history (logged in only). */
 function NavRail({ deletes, loggedIn }: { deletes: DeleteWithUndo; loggedIn: boolean }) {
   const { pathname } = useLocation()
   // Explore opens on the current database (U7.1b).
@@ -257,6 +293,7 @@ function NavRail({ deletes, loggedIn }: { deletes: DeleteWithUndo; loggedIn: boo
               </li>
             )
           })}
+          {loggedIn && <AlertsLink current={pathname.startsWith('/alerts')} />}
           {loggedIn && (
             <li className="ml-auto md:hidden">
               <button

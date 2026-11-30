@@ -37,6 +37,13 @@ export const ROUTES: { path: string; heading: string; title: string; code?: stri
     title: 'Data explorer · QueryMind',
     code: 'src/explorer/TablePage.tsx',
   },
+  // U7.8: watches and the inbox (the mock API's seed: an alert that fired, a paused report).
+  {
+    path: '/alerts',
+    heading: 'Alerts',
+    title: 'Alerts · QueryMind',
+    code: 'src/pages/AlertsPage.tsx',
+  },
   {
     path: '/evals',
     heading: 'Evals lab',

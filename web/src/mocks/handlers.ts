@@ -18,6 +18,7 @@ import type { BoardRequest } from '@/api/boards'
 import type { AskReply, AskRequest } from '@/api/client'
 import type { TokenResponse } from '@/api/session'
 import type { ConversationUpdate } from '@/api/conversations'
+import type { WatchCreate } from '@/api/watches'
 import type { Catalog } from '@/api/explorer'
 import type { MemberInfo, Role } from '@/api/members'
 import type { RestrictedRole } from '@/api/permissions'
@@ -50,6 +51,15 @@ import {
   type MockErrorCode,
 } from './fixtures'
 import { mockAuditPage } from './audit'
+import {
+  addMockWatch,
+  getMockInbox,
+  listMockWatches,
+  readMockItems,
+  removeMockWatch,
+  resumeMockWatch,
+  runMockWatch,
+} from './watches'
 import { MOCK_BOARD } from './boards'
 import { changeAnswer } from './change'
 import { isLimitName, LIMIT_PREFIX, limitError } from './limits'
@@ -417,6 +427,33 @@ export const handlers = [
   }),
   http.delete(`${SAVED_QUESTIONS_URL}/:id`, ({ params }) => {
     removeSavedQuestion(String(params['id']))
+    return new HttpResponse(null, { status: 204 })
+  }),
+  // Watches and the alerts inbox (U7.8): mocks/watches.ts.
+  http.get('/api/watches', () => HttpResponse.json({ watches: listMockWatches() })),
+  http.post('/api/watches', async ({ request }) => {
+    const watch = addMockWatch((await request.json()) as WatchCreate)
+    return watch ? HttpResponse.json(watch, { status: 201 }) : apiError('watch_limit')
+  }),
+  http.delete('/api/watches/:id', ({ params }) => {
+    removeMockWatch(String(params['id']))
+    return new HttpResponse(null, { status: 204 })
+  }),
+  http.post('/api/watches/:id/run', ({ params }) => {
+    const watch = runMockWatch(String(params['id']))
+    return watch ? HttpResponse.json(watch) : apiError('watch_not_found')
+  }),
+  http.post('/api/watches/:id/resume', ({ params }) => {
+    const watch = resumeMockWatch(String(params['id']))
+    return watch ? HttpResponse.json(watch) : apiError('watch_not_found')
+  }),
+  http.get('/api/inbox', () => HttpResponse.json(getMockInbox())),
+  http.post('/api/inbox/read-all', () => {
+    readMockItems(null)
+    return new HttpResponse(null, { status: 204 })
+  }),
+  http.post('/api/inbox/:id/read', ({ params }) => {
+    readMockItems(String(params['id']))
     return new HttpResponse(null, { status: 204 })
   }),
   // The audit log (U7.4): admins only, filtered and paged like the real store.
