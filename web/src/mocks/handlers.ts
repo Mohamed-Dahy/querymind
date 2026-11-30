@@ -53,7 +53,9 @@ import {
 import { mockAuditPage } from './audit'
 import {
   addMockWatch,
+  confirmMockEmail,
   getMockInbox,
+  mockEmailStatus,
   listMockWatches,
   readMockItems,
   removeMockWatch,
@@ -455,6 +457,14 @@ export const handlers = [
   http.post('/api/inbox/:id/read', ({ params }) => {
     readMockItems(String(params['id']))
     return new HttpResponse(null, { status: 204 })
+  }),
+  // The email check (8.3): the mock "sends" MOCK_CHECK_TOKEN's link.
+  http.get('/api/auth/email-check', () => HttpResponse.json(mockEmailStatus())),
+  http.post('/api/auth/email-check', () => new HttpResponse(null, { status: 204 })),
+  http.post('/api/auth/email-check/confirm', async ({ request }) => {
+    const { token } = (await request.json()) as { token: string }
+    const status = confirmMockEmail(token)
+    return status ? HttpResponse.json(status) : apiError('email_check_invalid')
   }),
   // The audit log (U7.4): admins only, filtered and paged like the real store.
   http.get('/api/admin/audit', ({ request }) =>

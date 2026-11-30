@@ -20,6 +20,7 @@ const MembersSettings = lazy(() => import('@/settings/MembersSettings'))
 const PermissionsSettings = lazy(() => import('@/settings/PermissionsSettings'))
 const AuditSettings = lazy(() => import('@/settings/AuditSettings'))
 const AlertsPage = lazy(() => import('./AlertsPage'))
+const VerifyEmailPage = lazy(() => import('./VerifyEmailPage'))
 // The public front page (U8.4): visitors only, so the app's users never download it.
 const LandingPage = lazy(() => import('@/landing/LandingPage'))
 
@@ -40,6 +41,14 @@ export function LazyAlertsPage() {
   return (
     <Page>
       <AlertsPage />
+    </Page>
+  )
+}
+
+export function LazyVerifyEmailPage() {
+  return (
+    <Page>
+      <VerifyEmailPage />
     </Page>
   )
 }

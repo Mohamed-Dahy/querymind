@@ -24,6 +24,7 @@ import {
   LazyQuestionsPage,
   LazySettingsLayout,
   LazyTablePage,
+  LazyVerifyEmailPage,
 } from '@/pages/LazyPages'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 
@@ -114,6 +115,13 @@ export const routes: RouteObject[] = [
           </RequireLogin>
         ),
         handle: { title: 'Alerts' } satisfies RouteHandle,
+      },
+      // The email check link (8.3). Not behind RequireLogin: the page keeps the link's token
+      // before sending a logged-out visitor to log in (the redirect would drop the # part).
+      {
+        path: 'verify-email',
+        element: <LazyVerifyEmailPage />,
+        handle: { title: 'Email check' } satisfies RouteHandle,
       },
       {
         path: 'evals',

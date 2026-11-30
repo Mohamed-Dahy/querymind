@@ -185,3 +185,21 @@ export function readMockItems(id: string | null) {
     ),
   })
 }
+
+// --- The email check (8.3, U7.8b) ---
+
+const EMAIL_KEY = 'querymind-mock-email-checked-at'
+/** A link the mock "sent": any token that starts with this works (`/verify-email#token=…`). */
+export const MOCK_CHECK_TOKEN = 'mock-email-check-token-0123456789'
+
+/** Email is on in mock mode; the address starts unchecked. */
+export function mockEmailStatus() {
+  return { email_on: true, email: mockUser.email, checked_at: localStorage.getItem(EMAIL_KEY) }
+}
+
+/** The address checked by a link, or null for a link that doesn't work. */
+export function confirmMockEmail(token: string) {
+  if (!token.startsWith('mock-')) return null
+  localStorage.setItem(EMAIL_KEY, new Date().toISOString())
+  return mockEmailStatus()
+}

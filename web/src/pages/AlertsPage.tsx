@@ -4,6 +4,8 @@ import {
   CalendarClock,
   CheckCheck,
   FileText,
+  Mail,
+  MailCheck,
   PauseCircle,
   Play,
   RotateCw,
@@ -14,7 +16,8 @@ import {
 import { useState } from 'react'
 import { toast } from 'sonner'
 
-import { ApiError } from '@/api/client'
+import { ApiError, asApiError } from '@/api/client'
+import { useEmailStatus, useSendCheckLink } from '@/api/emailCheck'
 import { errorTitle } from '@/api/errors'
 import {
   deleteWatch,
@@ -32,6 +35,7 @@ import { ChannelBar } from '@/components/Instrument'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { FormError } from '@/settings/FormError'
 
 // Each kind with its own icon and words: colour is never the only signal.
 const ITEM_KINDS: Record<InboxItem['kind'], { Icon: LucideIcon; word: string; colour: string }> = {
@@ -68,6 +72,7 @@ export default function AlertsPage() {
       <div className="mt-8 space-y-8">
         <Inbox />
         <Watches />
+        <EmailPanel />
       </div>
     </div>
   )
@@ -308,6 +313,75 @@ function WatchRow({ watch }: { watch: Watch }) {
         )}
       </div>
     </li>
+  )
+}
+
+/**
+ * Email (8.3): whether this server sends any, and whether the user's address is checked. Watches
+ * email only a checked address; the check is a link sent to it.
+ */
+function EmailPanel() {
+  const status = useEmailStatus()
+  const send = useSendCheckLink()
+
+  return (
+    <section aria-labelledby="email-heading" className="rounded-cell border bg-surface">
+      <ChannelBar
+        label={
+          <span id="email-heading" role="heading" aria-level={2}>
+            Email
+          </span>
+        }
+        className="rounded-t-cell"
+      />
+      <div className="space-y-3 p-4 text-sm">
+        {status.isPending ? (
+          <Skeleton className="h-10 w-full motion-reduce:animate-none" />
+        ) : status.isError ? (
+          <LoadError error={status.error} />
+        ) : !status.data.email_on ? (
+          <p className="text-fg-muted">
+            This server doesn&apos;t send email, so everything stays in the inbox above.
+          </p>
+        ) : status.data.checked_at ? (
+          <p className="flex items-start gap-2">
+            <MailCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-signal" />
+            <span>
+              <span className="font-medium">{status.data.email}</span> is checked (
+              {when(status.data.checked_at)}). Watches with <strong>Also email me</strong> send
+              their findings there: the numbers only, never rows.
+            </span>
+          </p>
+        ) : (
+          <>
+            <p>
+              <span className="font-medium">{status.data.email}</span> isn&apos;t checked yet.
+              Before QueryMind emails it, open the link we send there.
+            </p>
+            {send.isSuccess ? (
+              <p role="status" className="flex items-start gap-2">
+                <MailCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-signal" />
+                Link sent to {status.data.email}. It works once, for 24 hours.
+              </p>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                aria-disabled={send.isPending || undefined}
+                className="aria-disabled:opacity-50"
+                onClick={() => {
+                  if (!send.isPending) send.mutate()
+                }}
+              >
+                <Mail aria-hidden="true" />
+                {send.isPending ? 'Sending…' : 'Send me a link'}
+              </Button>
+            )}
+            {send.isError && <FormError error={asApiError(send.error)} />}
+          </>
+        )}
+      </div>
+    </section>
   )
 }
 

@@ -98,4 +98,39 @@ describe('AlertsPage', () => {
       screen.getByText(/Nothing yet\. When a watch finds an unusual value/),
     ).toBeInTheDocument()
   })
+
+  it('email: sends a link to an unchecked address, says when one is checked', async () => {
+    const user = userEvent.setup()
+    await openAlerts()
+    const email = () => screen.getByRole('region', { name: 'Email' })
+
+    expect(await within(email()).findByText(/isn.t checked yet/)).toBeInTheDocument()
+    await user.click(within(email()).getByRole('button', { name: 'Send me a link' }))
+    expect(await within(email()).findByRole('status')).toHaveTextContent(
+      'It works once, for 24 hours.',
+    )
+  })
+
+  it('email: a checked address, or a server that sends none', async () => {
+    server.use(
+      http.get('/api/auth/email-check', () =>
+        HttpResponse.json({
+          email_on: true,
+          email: 'analyst@example.com',
+          checked_at: '2026-11-30T09:00:00Z',
+        }),
+      ),
+    )
+    const { unmount } = renderApp('/alerts')
+    expect(await screen.findByText(/is checked \(/)).toBeInTheDocument()
+    unmount()
+
+    server.use(
+      http.get('/api/auth/email-check', () =>
+        HttpResponse.json({ email_on: false, email: 'analyst@example.com', checked_at: null }),
+      ),
+    )
+    renderApp('/alerts')
+    expect(await screen.findByText(/This server doesn.t send email/)).toBeInTheDocument()
+  })
 })

@@ -44,6 +44,13 @@ export const ROUTES: { path: string; heading: string; title: string; code?: stri
     title: 'Alerts · QueryMind',
     code: 'src/pages/AlertsPage.tsx',
   },
+  // 8.3: the email check link's page, without a token here (it says to use the email's link).
+  {
+    path: '/verify-email',
+    heading: 'Email check',
+    title: 'Email check · QueryMind',
+    code: 'src/pages/VerifyEmailPage.tsx',
+  },
   {
     path: '/evals',
     heading: 'Evals lab',

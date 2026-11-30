@@ -132,4 +132,38 @@ describe('WatchDialog', () => {
 
     await waitFor(() => expect(opener).toHaveFocus())
   })
+
+  it('offers email only once the address is checked', async () => {
+    const user = userEvent.setup()
+    renderActions(answer)
+
+    await user.click(screen.getByRole('button', { name: 'Schedule a report' }))
+    const box = await screen.findByRole('checkbox', { name: 'Also email me' })
+    expect(box).toBeDisabled()
+    expect(box).toHaveAccessibleDescription(/isn.t checked yet: check it on the Alerts page first/)
+  })
+
+  it('sends email: true when a checked owner asks for it', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('/api/auth/email-check', () =>
+        HttpResponse.json({
+          email_on: true,
+          email: 'analyst@example.com',
+          checked_at: '2026-11-30T09:00:00Z',
+        }),
+      ),
+    )
+    const sent = captureCreates()
+    renderActions(answer)
+
+    await user.click(screen.getByRole('button', { name: 'Schedule a report' }))
+    const box = await screen.findByRole('checkbox', { name: 'Also email me' })
+    await waitFor(() => expect(box).toBeEnabled())
+    await user.click(box)
+    await user.click(screen.getByRole('button', { name: 'Schedule it' }))
+
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]?.email).toBe(true)
+  })
 })

@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 import { toast } from 'sonner'
 
 import { asApiError, type ApiError } from '@/api/client'
+import { useEmailStatus } from '@/api/emailCheck'
 import {
   browserTimeZone,
   hourLabel,
@@ -74,6 +75,8 @@ export function WatchDialog({
     weekday: useId(),
     hour: useId(),
     zone: useId(),
+    email: useId(),
+    emailHint: useId(),
     error: useId(),
   }
   const words = WORDS[kind]
@@ -88,6 +91,9 @@ export function WatchDialog({
   const [error, setError] = useState<ApiError | null>(null)
   const [retryAt, setRetryAt] = useState<number>()
   const create = useCreateWatch()
+  const emailStatus = useEmailStatus().data
+  const emailReady = emailStatus?.email_on === true && emailStatus.checked_at !== null
+  const [emailMe, setEmailMe] = useState(false)
 
   function onSubmit(event: FormEvent) {
     event.preventDefault()
@@ -100,7 +106,8 @@ export function WatchDialog({
         kind,
         name: name.trim(),
         schedule,
-        email: false, // the email choice comes with the email check (Phase 8 / Step 6)
+        // Only a checked address gets email (8.3); the server checks again at every run.
+        email: emailMe && emailReady,
       },
       {
         onSuccess: (watch) => {
@@ -225,6 +232,39 @@ export function WatchDialog({
             )}
             .
           </p>
+
+          {/* Only when this server sends email at all (8.3). */}
+          {emailStatus?.email_on && (
+            <div>
+              <div className="flex items-center gap-2">
+                <input
+                  id={ids.email}
+                  type="checkbox"
+                  checked={emailMe && emailReady}
+                  disabled={!emailReady}
+                  aria-describedby={ids.emailHint}
+                  onChange={(event) => setEmailMe(event.target.checked)}
+                  className="size-4 accent-signal disabled:opacity-50"
+                />
+                <label htmlFor={ids.email} className="text-sm font-medium">
+                  Also email me
+                </label>
+              </div>
+              <p id={ids.emailHint} className="mt-1 text-xs text-fg-muted">
+                {emailReady ? (
+                  <>To {emailStatus.email}: the numbers only, never rows.</>
+                ) : (
+                  <>
+                    {emailStatus.email} isn&apos;t checked yet: check it on the{' '}
+                    <Link to="/alerts" className="text-info underline underline-offset-4">
+                      Alerts page
+                    </Link>{' '}
+                    first.
+                  </>
+                )}
+              </p>
+            </div>
+          )}
 
           {error && <FormError id={ids.error} error={error} />}
 
