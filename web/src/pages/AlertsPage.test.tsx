@@ -34,7 +34,7 @@ describe('AlertsPage', () => {
     const user = userEvent.setup()
     await openAlerts()
     const nav = screen.getByRole('navigation', { name: 'Main' })
-    expect(await within(nav).findByRole('link', { name: 'Alerts, 1 unread' })).toBeInTheDocument()
+    expect(await within(nav).findByRole('link', { name: 'Alerts 1 unread' })).toBeInTheDocument()
 
     await user.click(await within(inbox()).findByRole('button', { name: 'Mark all read' }))
 

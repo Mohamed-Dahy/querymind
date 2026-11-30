@@ -223,7 +223,9 @@ function usePalette(enabled: boolean) {
 
 /**
  * Alerts (U7.8), logged in only: its link with how many inbox items are unread, asked again every
- * minute. The count is in the link's name too ("Alerts, 2 unread"), not only a number in a dot.
+ * minute. The link's name is its visible text plus a word for screen readers ("Alerts 2 unread"):
+ * no aria-label, because the name must contain what is seen ("Alerts 2"; axe's
+ * label-content-name-mismatch), so voice control's "click Alerts 2" works too.
  */
 function AlertsLink({ current }: { current: boolean }) {
   const unread = useInbox().data?.unread ?? 0
@@ -231,8 +233,6 @@ function AlertsLink({ current }: { current: boolean }) {
     <li>
       <Link
         to="/alerts"
-        // The count in words; starts with what is seen, so voice control's "click Alerts" works.
-        aria-label={unread > 0 ? `Alerts, ${unread} unread` : undefined}
         aria-current={current ? 'page' : undefined}
         className={cn(
           'relative flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm transition-colors sm:px-3',
@@ -243,12 +243,13 @@ function AlertsLink({ current }: { current: boolean }) {
         <Bell aria-hidden="true" className={cn('relative size-4', current && 'text-signal')} />
         <span className="relative">Alerts</span>
         {unread > 0 && (
-          <span
-            aria-hidden="true"
-            className="relative ml-auto rounded-full bg-signal px-1.5 text-xs font-semibold text-on-signal tabular-nums"
-          >
-            {unread}
-          </span>
+          <>
+            {/* Real spaces between the parts (a space inside an sr-only span is trimmed). */}{' '}
+            <span className="relative ml-auto rounded-full bg-signal px-1.5 text-xs font-semibold text-on-signal tabular-nums">
+              {unread}
+            </span>{' '}
+            <span className="sr-only">unread</span>
+          </>
         )}
       </Link>
     </li>
