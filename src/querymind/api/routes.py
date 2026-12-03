@@ -26,6 +26,7 @@ from querymind.api.deps import (
     get_pipelines,
     get_store,
     get_streaming_pipeline,
+    get_tracer,
     get_workspace_llms,
     limit_questions,
     masks_pii,
@@ -51,6 +52,7 @@ from querymind.api.schemas import (
 from querymind.auth.tokens import AuthUser
 from querymind.insights.change import ChangeRequest
 from querymind.llm import LLMProvider
+from querymind.llm.tracing import RunTrace, Tracer
 from querymind.llm.workspace import WorkspaceLLMs
 from querymind.store.audit import AuditEntry, AuditStore
 from querymind.store.conversations import ConversationStore, Owner
@@ -163,6 +165,53 @@ def _numbered(
     return reply
 
 
+def _start_trace(
+    tracer: Tracer,
+    question: str,
+    user: AuthUser,
+    conversation_id: UUID,
+    database: UUID | None,
+    llm: LLMProvider | None,
+) -> RunTrace | None:
+    """This question's trace (9.1), or None when tracing is off. A run on the workspace's own key
+    or own database is private: Langfuse gets its numbers, never its text (llm/tracing.py)."""
+    return tracer.start(
+        question=question,
+        user_id=str(user.user_id),
+        workspace_id=str(user.workspace_id),
+        conversation_id=str(conversation_id),
+        database="demo" if database is None else str(database),
+        private=llm is not None or database is not None,
+    )
+
+
+def _traced(trace: RunTrace | None) -> dict[str, Any]:
+    """The run's `trace` argument, only when there is a trace: as with `change`, only the real
+    Pipeline takes it, and tracing is off wherever a test's fake pipeline answers."""
+    return {"trace": trace} if trace is not None else {}
+
+
+def _with_trace(
+    reply: AskResponse | ClarificationResponse | RefusalResponse, trace: RunTrace | None
+) -> AskResponse | ClarificationResponse | RefusalResponse:
+    """End the trace with how the question ended, and link the reply to it. After saving: the
+    saved copy has no link (only the Langfuse project's members can open one anyway)."""
+    if trace is None:
+        return reply
+    if isinstance(reply, AskResponse):
+        trace.end(outcome=reply.kind, answer=reply.answer, sql=reply.sql)
+    elif isinstance(reply, ClarificationResponse):
+        trace.end(outcome=reply.kind, answer=reply.clarifying_question)
+    else:
+        trace.end(outcome=reply.kind, answer=reply.message)
+    return reply.model_copy(update={"trace_url": trace.url})
+
+
+def _end_trace_on_error(trace: RunTrace | None, exc: Exception) -> None:
+    if trace is not None:
+        trace.end(outcome=error_response(exc)[1].error)
+
+
 # Documented in OpenAPI so API users know every error shape in advance (handlers in main.py).
 _ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse, "description": "Not logged in"},
@@ -192,6 +241,7 @@ def ask(
     pipelines: Annotated[PipelineRegistry | None, Depends(get_pipelines)],
     access: TableAccess,
     scopes: RowScopes,
+    tracer: Annotated[Tracer, Depends(get_tracer)],
 ) -> AskResponse | ClarificationResponse | RefusalResponse:
     """Answer a question about the data: the answer, the SQL that ran, and the rows.
 
@@ -207,12 +257,14 @@ def ask(
     owner = owner_of(user)
     conversation_id = request.conversation_id or uuid4()
     database = request.connection_id
+    trace: RunTrace | None = None
     try:
         database = _database_for(store, request, owner)  # 5.11: None = the demo
         llm = _workspace_llm(llms, user)  # 5.8: the workspace's own key, or None (demo)
         chosen: AnswersQuestions = (
             pipeline if database is None else _own_database(pipelines, user, database, llm)
         )
+        trace = _start_trace(tracer, request.question, user, conversation_id, database, llm)
         reply = chosen.ask(
             request.question,
             conversation_id=str(conversation_id),
@@ -220,8 +272,10 @@ def ask(
             allowed_tables=allowed_tables(access, user, database),  # 5.2
             mask_pii=masks_pii(user),  # 5.4
             row_scope=row_scope_of(scopes, user),  # 5.3
+            **_traced(trace),
         )
     except Exception as exc:
+        _end_trace_on_error(trace, exc)
         # Every question gets its audit line (5.5), however it ended. Then the usual error reply.
         line = audit_trail.for_error(
             exc,
@@ -231,18 +285,20 @@ def ask(
             started=started,
             conversation_id=conversation_id,
             connection_id=database,
+            trace_id=trace.trace_id if trace else None,
         )
         audit_trail.write(audit, line)
         raise
     response = reply_from(reply, conversation_id=conversation_id)
     turn = _save(store, conversation_id, owner, response, database=database)
-    response = _numbered(response, turn)
+    response = _with_trace(_numbered(response, turn), trace)
     line = audit_trail.for_reply(
         response,
         user=user,
         conversation_id=conversation_id,
         started=started,
         connection_id=database,
+        trace_id=trace.trace_id if trace else None,
     )
     audit_trail.write(audit, line)
     return response
@@ -274,6 +330,7 @@ def ask_stream(
     pipelines: Annotated[PipelineRegistry | None, Depends(get_pipelines)],
     access: TableAccess,
     scopes: RowScopes,
+    tracer: Annotated[Tracer, Depends(get_tracer)],
 ) -> Generator[StreamEvent]:
     """The same as `POST /ask`, reporting each step as it happens (Server-Sent Events).
 
@@ -285,7 +342,18 @@ def ask_stream(
     """
     # A plain `def`, as in `ask` above: FastAPI runs each step of this generator in a worker thread.
     yield from _stream_answer(
-        request, user, pipeline, runs, store, audit, llms, pipelines, access, scopes, change=None
+        request,
+        user,
+        pipeline,
+        runs,
+        store,
+        audit,
+        llms,
+        pipelines,
+        access,
+        scopes,
+        change=None,
+        tracer=tracer,
     )
 
 
@@ -314,6 +382,7 @@ def ask_change_stream(
     pipelines: Annotated[PipelineRegistry | None, Depends(get_pipelines)],
     access: TableAccess,
     scopes: RowScopes,
+    tracer: Annotated[Tracer, Depends(get_tracer)],
 ) -> Generator[StreamEvent]:
     """ "Why did it change?" (7.2): a follow-up that splits an earlier answer's change between two
     periods by 2-3 dimensions, streamed like `POST /ask/stream`.
@@ -336,6 +405,7 @@ def ask_change_stream(
         access,
         scopes,
         change=request.change,
+        tracer=tracer,
     )
 
 
@@ -352,6 +422,7 @@ def _stream_answer(
     scopes: RowScopes,
     *,
     change: ChangeRequest | None,
+    tracer: Tracer,
 ) -> Generator[StreamEvent]:
     """The body of both streaming routes: run, save, audit, reply; errors as an error event."""
     started = time.perf_counter()
@@ -359,6 +430,7 @@ def _stream_answer(
     conversation_id = request.conversation_id or uuid4()
     written = False  # the audit line, once per question (5.5)
     database = request.connection_id
+    trace: RunTrace | None = None
     try:
         # A 404, a 409 (other database, no own key) or an unreadable key arrive as the error event.
         database = _database_for(store, request, owner)
@@ -369,6 +441,8 @@ def _stream_answer(
         # 7.2: only a "Why did it change?" run passes `change` (only the real Pipeline takes it;
         # an ordinary question's call is the same as before 7.2).
         extra: dict[str, Any] = {"change": change} if change is not None else {}
+        trace = _start_trace(tracer, request.question, user, conversation_id, database, llm)
+        extra |= _traced(trace)
         run = chosen.stream(
             request.question,
             conversation_id=str(conversation_id),
@@ -379,29 +453,31 @@ def _stream_answer(
             **extra,
         )
         runs.append(run)
-        trace: list[AgentEvent] = []
+        steps: list[AgentEvent] = []
         for event in run:
             if isinstance(event, Finished):
                 response = with_breakdown(
                     reply_from(event.reply, conversation_id=conversation_id), change
                 )
                 # Saved before the answer goes out, so a reload right after it finds the turn.
-                turn = _save(store, conversation_id, owner, response, trace, database=database)
-                response = _numbered(response, turn)
+                turn = _save(store, conversation_id, owner, response, steps, database=database)
+                response = _with_trace(_numbered(response, turn), trace)
                 line = audit_trail.for_reply(
                     response,
                     user=user,
                     conversation_id=conversation_id,
                     started=started,
                     connection_id=database,
+                    trace_id=trace.trace_id if trace else None,
                 )
                 audit_trail.write(audit, line)
                 written = True
                 yield FinalEvent(reply=response)
             else:
-                trace.append(event)
+                steps.append(event)
                 yield event
     except Exception as exc:
+        _end_trace_on_error(trace, exc)
         line = audit_trail.for_error(
             exc,
             action="ask",
@@ -410,6 +486,7 @@ def _stream_answer(
             started=started,
             conversation_id=conversation_id,
             connection_id=database,
+            trace_id=trace.trace_id if trace else None,
         )
         audit_trail.write(audit, line)
         written = True
@@ -418,6 +495,8 @@ def _stream_answer(
     finally:
         # The client went away mid-run (Stop, a closed tab): the generator is closed here.
         if not written:
+            if trace is not None:
+                trace.end(outcome="cancelled")
             audit_trail.write(
                 audit,
                 AuditEntry(
@@ -430,6 +509,7 @@ def _stream_answer(
                     connection_id=database,
                     question=request.question,
                     duration_ms=audit_trail.elapsed_ms(started),
+                    trace_id=trace.trace_id if trace else None,
                 ),
             )
 

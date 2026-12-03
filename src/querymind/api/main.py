@@ -54,6 +54,7 @@ from querymind.auth.tokens import TokenService
 from querymind.config import get_settings
 from querymind.db.connection import AppPool
 from querymind.llm import create_embedding_provider, create_llm_provider
+from querymind.llm.tracing import NoTracer, Tracer, make_tracer
 from querymind.llm.workspace import WorkspaceLLMs
 from querymind.logging_setup import configure_logging
 from querymind.scheduler.loop import SchedulerLoop
@@ -98,6 +99,7 @@ def create_app(
     watches: WatchStore | None = None,
     email_checks: EmailCheckStore | None = None,
     mailer: Mailer | None = None,
+    tracer: Tracer | None = None,
     allow_private_databases: bool = False,
 ) -> FastAPI:
     """Build the app. Pass `pipeline` (and the others) in tests; leave `pipeline` out to build the
@@ -131,6 +133,7 @@ def create_app(
             app.state.email_checks = email_checks  # 8.3
             app.state.mailer = mailer
             app.state.allow_private_databases = allow_private_databases
+            app.state.tracer = tracer or NoTracer()  # 9.1: tests trace only with a fake
         else:
             configure_logging()
             settings = get_settings()  # raises ConfigError → the server refuses to start
@@ -211,6 +214,7 @@ def create_app(
             app.state.mailer = create_mailer(settings)
             app.state.email_checks = EmailCheckStore(settings, connect=app_db)
             app.state.app_base_url = settings.app_base_url
+            app.state.tracer = make_tracer(settings)  # 9.1: Langfuse, or off without keys
             if settings.scheduler_enabled:
                 scheduler = SchedulerLoop(
                     app.state.watches,
@@ -242,6 +246,7 @@ def create_app(
             scheduler_task.cancel()
             with suppress(asyncio.CancelledError):
                 await scheduler_task
+        app.state.tracer.shutdown()  # 9.1: send the traces still buffered
         if pipeline is None:  # only what the app made itself: stop the onboarding threads
             app.state.onboarder.shutdown()
             app.state.app_pool.close()  # after them: they may still be writing a status

@@ -137,6 +137,7 @@ def test_ask_returns_answer_sql_and_rows() -> None:
         },
         "change": None,  # 7.2: only a "Why did it change?" answer has a breakdown
         "turn": None,  # 8.1: no history store in this app, so the turn wasn't saved
+        "trace_url": None,  # 9.1: tracing is off (no Langfuse keys)
     }
     assert pipeline.questions == ["How many customers are there?"]  # whitespace stripped
 
@@ -316,6 +317,7 @@ def test_a_clarifying_question_is_a_200_with_its_options() -> None:
         "clarifying_question": "Best by what?",
         "options": ["by total revenue", "by number of orders"],
         "usage": USAGE_JSON,  # asking back cost LLM calls too
+        "trace_url": None,
     }
 
 
@@ -331,6 +333,7 @@ def test_a_refusal_is_a_200_with_its_message() -> None:
         "question": "Delete all orders",
         "message": "I can only read data.",
         "usage": USAGE_JSON,
+        "trace_url": None,
     }
 
 

@@ -14,6 +14,7 @@ from querymind.api.main import create_app
 from querymind.api.routes import ask_stream
 from querymind.api.schemas import AskRequest, FinalEvent
 from querymind.llm import LLMProvider, LLMProviderError
+from querymind.llm.tracing import NoTracer
 from querymind.store.conversations import Owner
 from querymind.store.errors import ConversationNotFoundError, StoreUnavailableError
 from tests.auth_helpers import TEST_OWNER, TEST_USER, signed_in
@@ -140,6 +141,7 @@ def test_the_stream_has_saved_before_it_sends_the_answer() -> None:
         None,
         None,  # table access: none (every table)
         None,  # row scopes: none (every row)
+        NoTracer(),  # 9.1: tracing off
     )
 
     for event in events:
@@ -207,6 +209,7 @@ def test_a_stopped_run_isnt_saved() -> None:
         None,
         None,  # table access: none (every table)
         None,  # row scopes: none (every row)
+        NoTracer(),  # 9.1: tracing off
     )
 
     next(events)

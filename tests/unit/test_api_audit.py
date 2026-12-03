@@ -13,6 +13,7 @@ from querymind.api.main import create_app
 from querymind.api.routes import ask_stream
 from querymind.api.schemas import AskRequest
 from querymind.llm import LLMProviderError
+from querymind.llm.tracing import NoTracer
 from querymind.store.audit import AuditEntry, AuditRecord
 from querymind.store.errors import StoreUnavailableError
 from tests.auth_helpers import OTHER_USER, TEST_USER, make_tokens, signed_in
@@ -156,6 +157,7 @@ def test_a_stopped_stream_is_written_as_cancelled() -> None:
         None,
         None,  # table access: none (every table)
         None,  # row scopes: none (every row)
+        NoTracer(),  # 9.1: tracing off
     )
 
     next(events)  # the first step arrived, then the client went away

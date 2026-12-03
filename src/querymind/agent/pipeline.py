@@ -88,6 +88,7 @@ from querymind.insights.change import ChangeRequest
 from querymind.llm import LLMProvider
 from querymind.llm.embeddings import EmbeddingProvider
 from querymind.llm.prices import Prices, cost_usd, known_prices
+from querymind.llm.tracing import RunTrace
 from querymind.llm.usage import MeteredLLM, UsageMeter
 from querymind.safety.errors import UnsafeSqlError
 from querymind.safety.permissions import NoPermittedTablesError
@@ -199,6 +200,7 @@ class Pipeline:
         mask_pii: bool = False,
         row_scope: RowScope = None,
         change: ChangeRequest | None = None,
+        trace: RunTrace | None = None,
     ) -> AgentReply:
         """Answer one question, or ask back when it's ambiguous, or refuse a change request.
 
@@ -224,6 +226,9 @@ class Pipeline:
         rows (insights/change.py); there is no LLM summary (the breakdown's own sentence is the
         answer, written by the API).
 
+        `trace` (9.1): every LLM call of the run becomes a generation in it (llm/tracing.py). The
+        caller started it and ends it; None = not traced.
+
         Raises:
             ValueError: the question is empty.
             NoPermittedTablesError: `allowed_tables` leaves no table of this database.
@@ -241,6 +246,7 @@ class Pipeline:
             mask_pii=mask_pii,
             row_scope=row_scope,
             change=change,
+            trace=trace,
         )
         with closing(run) as events:
             for event in events:
@@ -259,6 +265,7 @@ class Pipeline:
         mask_pii: bool = False,
         row_scope: RowScope = None,
         change: ChangeRequest | None = None,
+        trace: RunTrace | None = None,
     ) -> Generator[AgentEvent | Finished]:
         """The same run as `ask()`, reporting as it goes. The last item is `Finished(reply)`.
 
@@ -289,7 +296,7 @@ class Pipeline:
                     table_names=sorted(catalog.schema.table_names),
                 )
                 context = AgentContext(
-                    llm=MeteredLLM(llm, meter),
+                    llm=MeteredLLM(llm, meter, trace=trace),  # 9.1: each call traced
                     settings=self._settings,
                     connect=self._connect,
                     # 7.2: a breakdown's answer is its own sentence, not an LLM summary.
@@ -299,7 +306,7 @@ class Pipeline:
                     row_scope=row_scope,
                     change=change,
                 )
-                trace = TraceBuilder(total_tables=len(catalog.schema.table_names))
+                steps = TraceBuilder(total_tables=len(catalog.schema.table_names))
                 # Three views of the same run. "values": the whole state after each node; keeping
                 # the last one means that if a node fails, we still know the SQL it was given (for
                 # the audit). "tasks": a node's start and end. "custom": the validator's signal.
@@ -320,7 +327,7 @@ class Pipeline:
                         if mode == "values":
                             state = cast(AgentState, chunk)  # LangGraph types it loosely as dict
                         else:
-                            yield from trace.events(mode, chunk)
+                            yield from steps.events(mode, chunk)
                 reply = _reply_without_result(question, state)
             except GeneratorExit:
                 # Not an Exception, so the branch below wouldn't see it. The caller stopped the

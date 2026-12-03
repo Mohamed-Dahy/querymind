@@ -145,7 +145,7 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
     if history and runtime.context.settings.query_rewriting:
         try:
             search_question = rewrite_question(
-                runtime.context.llm, question=question, history=history
+                runtime.context.llm_for("rewrite"), question=question, history=history
             )
         except LLMError as exc:
             logger.warning(
@@ -155,7 +155,9 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
     # the rewrite what "that" means. The rewrite alone lost tables the typed one found (3.6 eval).
     also = (search_question,) if search_question != question else ()
     # The run's own LLM (5.8: the workspace's key) also does the rerank, if that mode is on.
-    selection = retriever.select(question, history=history, also=also, llm=runtime.context.llm)
+    selection = retriever.select(
+        question, history=history, also=also, llm=runtime.context.llm_for("rerank")
+    )
     return {
         "schema_text": selection.schema_text,
         "repair_schema_text": selection.repair_schema_text,
@@ -168,7 +170,7 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
 def _generate_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
     """Question + schema + the conversation so far → the LLM's SQL draft (not trusted yet)."""
     draft = generate_sql(
-        runtime.context.llm,
+        runtime.context.llm_for("generate_sql"),
         schema_text=state["schema_text"],
         question=_sql_question(state, runtime),
         history=state.get("history", []),
@@ -289,7 +291,7 @@ def _repair_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState
     failed because a table was left out, it's now in view.
     """
     draft = repair_sql(
-        runtime.context.llm,
+        runtime.context.llm_for("repair_sql"),
         schema_text=state.get("repair_schema_text") or state["schema_text"],
         question=_sql_question(state, runtime),
         failed=state["attempts"],
@@ -313,7 +315,9 @@ def _summarize(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
     """Rows → a plain-language answer, checked against the data (or the templated answer)."""
     result = require(state.get("result"), "result")
     if runtime.context.summarize_answer:
-        answer = summarize(runtime.context.llm, question=state["question"], result=result)
+        answer = summarize(
+            runtime.context.llm_for("summarize"), question=state["question"], result=result
+        )
     else:
         answer = AnswerSummary(text=fallback_answer(result), from_llm=False)
     return {"answer": answer}

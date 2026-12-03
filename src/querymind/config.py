@@ -113,6 +113,16 @@ class Settings(BaseSettings):
     # workspace's own key. Tables beyond it still work, without a description.
     onboarding_max_tables: int = Field(default=100, ge=1, le=1000)
 
+    # --- Tracing (9.1): Langfuse Cloud; off unless both keys are set (CI, tests, laptops) ---
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    # The region is a choice: EU (this default) or https://us.cloud.langfuse.com. Demo questions
+    # are sent there; own-key runs send only numbers (llm/tracing.py).
+    langfuse_host: str = "https://cloud.langfuse.com"
+    # Only to link each answer to its trace (Settings → Project in Langfuse); None = no link.
+    langfuse_project_id: str | None = None
+    langfuse_environment: str = Field(default="development", pattern=r"^[a-z0-9-_]{1,40}$")
+
     # --- LLM (Bedrock is added in Phase 6) ---
     llm_provider: Literal["groq", "gemini"]
     # 0 = most predictable output, which is what we want for SQL. (Gemini 3.x ignores it.)

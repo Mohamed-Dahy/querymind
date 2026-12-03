@@ -473,6 +473,18 @@
             "title": "Tables Used",
             "type": "array"
           },
+          "trace_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off",
+            "title": "Trace Url"
+          },
           "truncated": {
             "description": "True if more rows existed than the row limit",
             "title": "Truncated",
@@ -1361,6 +1373,18 @@
           "question": {
             "title": "Question",
             "type": "string"
+          },
+          "trace_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off",
+            "title": "Trace Url"
           },
           "usage": {
             "anyOf": [
@@ -3538,6 +3562,18 @@
           "question": {
             "title": "Question",
             "type": "string"
+          },
+          "trace_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off",
+            "title": "Trace Url"
           },
           "usage": {
             "anyOf": [

@@ -154,6 +154,11 @@ class AskResponse(BaseModel):
         description="This answer's turn number in its conversation, from 1: what a re-run or a "
         "watch (POST /watches) names. Null when history is off (the turn wasn't saved)",
     )
+    trace_url: str | None = Field(
+        default=None,
+        description="This question's trace in Langfuse (9.1): only its project's members can open "
+        "it. Null when tracing is off",
+    )
 
     @classmethod
     def from_result(cls, result: AskResult, *, conversation_id: UUID) -> "AskResponse":
@@ -201,6 +206,11 @@ class ClarificationResponse(BaseModel):
     usage: LLMUsage | None = Field(
         default=None, description="Which model answered, on whose key, its tokens and cost"
     )
+    trace_url: str | None = Field(
+        default=None,
+        description="This question's trace in Langfuse (9.1): only its project's members can open "
+        "it. Null when tracing is off",
+    )
 
     @classmethod
     def from_request(
@@ -224,6 +234,11 @@ class RefusalResponse(BaseModel):
     message: str = Field(examples=["I can only read data, not change it."])
     usage: LLMUsage | None = Field(
         default=None, description="Which model answered, on whose key, its tokens and cost"
+    )
+    trace_url: str | None = Field(
+        default=None,
+        description="This question's trace in Langfuse (9.1): only its project's members can open "
+        "it. Null when tracing is off",
     )
 
 

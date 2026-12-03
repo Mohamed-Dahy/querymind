@@ -19,6 +19,7 @@ from querymind.auth.errors import ForbiddenError, NotAuthenticatedError
 from querymind.auth.tokens import AuthUser, TokenService
 from querymind.db.executor import QueryResult
 from querymind.llm import LLMProvider
+from querymind.llm.tracing import NoTracer, Tracer
 from querymind.llm.workspace import WorkspaceLLMs
 from querymind.safety.row_scope import RowScope
 from querymind.store.accounts import AccountStore
@@ -301,6 +302,12 @@ def get_llm_keys(request: Request) -> LLMKeyStore:
     if keys is None:
         raise StoreUnavailableError("Saved keys aren't available on this server.")
     return keys
+
+
+def get_tracer(request: Request) -> Tracer:
+    """Starts each question's trace (9.1); NoTracer when tracing is off."""
+    tracer: Tracer = getattr(request.app.state, "tracer", None) or NoTracer()
+    return tracer
 
 
 def get_workspace_llms(request: Request) -> WorkspaceLLMs | None:

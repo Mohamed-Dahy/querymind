@@ -322,6 +322,8 @@ TABLES = (
     f"ALTER TABLE {SCHEMA}.audit_log ADD COLUMN IF NOT EXISTS input_tokens integer",
     f"ALTER TABLE {SCHEMA}.audit_log ADD COLUMN IF NOT EXISTS output_tokens integer",
     f"ALTER TABLE {SCHEMA}.audit_log ADD COLUMN IF NOT EXISTS cost_usd numeric(12, 6)",
+    # 9.1: the question's Langfuse trace id, when tracing is on.
+    f"ALTER TABLE {SCHEMA}.audit_log ADD COLUMN IF NOT EXISTS trace_id text",
     # What the history list sorts by: one user's conversations.
     f"DROP INDEX IF EXISTS {SCHEMA}.conversations_list",
     f"""

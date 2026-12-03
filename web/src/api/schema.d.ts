@@ -1171,6 +1171,11 @@ export interface components {
              */
             tables_used: string[];
             /**
+             * Trace Url
+             * @description This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off
+             */
+            trace_url?: string | null;
+            /**
              * Truncated
              * @description True if more rows existed than the row limit
              */
@@ -1528,6 +1533,11 @@ export interface components {
             options: string[];
             /** Question */
             question: string;
+            /**
+             * Trace Url
+             * @description This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off
+             */
+            trace_url?: string | null;
             /** @description Which model answered, on whose key, its tokens and cost */
             usage?: components["schemas"]["LLMUsage"] | null;
         };
@@ -2506,6 +2516,11 @@ export interface components {
             message: string;
             /** Question */
             question: string;
+            /**
+             * Trace Url
+             * @description This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off
+             */
+            trace_url?: string | null;
             /** @description Which model answered, on whose key, its tokens and cost */
             usage?: components["schemas"]["LLMUsage"] | null;
         };

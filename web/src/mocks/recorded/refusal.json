@@ -11,5 +11,6 @@
     "input_tokens": 3352,
     "output_tokens": 57,
     "cost_usd": 0.001148
-  }
+  },
+  "trace_url": null
 }

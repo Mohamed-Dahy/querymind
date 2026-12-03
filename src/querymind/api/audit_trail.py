@@ -45,6 +45,7 @@ def for_reply(
     conversation_id: UUID,
     started: float,
     connection_id: UUID | None = None,
+    trace_id: str | None = None,
 ) -> AuditEntry:
     """A question that got a reply: its kind is the outcome; an answer adds its SQL and size."""
     answer = reply if isinstance(reply, AskResponse) else None
@@ -68,6 +69,7 @@ def for_reply(
         input_tokens=usage.input_tokens if usage else None,
         output_tokens=usage.output_tokens if usage else None,
         cost_usd=usage.cost_usd if usage else None,
+        trace_id=trace_id,
     )
 
 
@@ -81,6 +83,7 @@ def for_error(
     conversation_id: UUID | None = None,
     sql: str | None = None,
     connection_id: UUID | None = None,
+    trace_id: str | None = None,
 ) -> AuditEntry:
     """A request that failed: the API's error code is the outcome, its safe message the detail."""
     _, body = error_response(exc)
@@ -96,4 +99,5 @@ def for_error(
         user_id=user.user_id,
         workspace_id=user.workspace_id,
         email=user.email,
+        trace_id=trace_id,
     )
