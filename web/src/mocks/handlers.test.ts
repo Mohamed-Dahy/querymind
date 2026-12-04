@@ -71,6 +71,18 @@ describe('mock API', () => {
     })
   })
 
+  it('answers "cached:" like a cache hit and "routed:" like a routed, traced answer (U7.9a)', async () => {
+    expect(await ask({ question: 'cached: How many customers?' })).toMatchObject({
+      cache: { similarity: 0.97 },
+      answer_from_llm: false,
+      usage: { llm_calls: 0 },
+    })
+    expect(await ask({ question: 'routed: How many orders?' })).toMatchObject({
+      usage: { route: 'easy', small_model: 'openai/gpt-oss-20b' },
+      trace_url: expect.stringContaining('langfuse'),
+    })
+  })
+
   it('refuses to change data and asks back on an ambiguous question', async () => {
     expect((await ask({ question: 'Delete all orders' })).kind).toBe('refusal')
     expect((await ask({ question: 'Who are our best customers?' })).kind).toBe('clarification')

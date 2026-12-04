@@ -185,6 +185,12 @@ class TraceBuilder:
             events.append(RewriteEvent(search_question=search_question))
         if examples := writes.get("examples"):
             events.append(ExamplesEvent(questions=[e.question for e in examples]))
+        # 9.2: a cache hit's SQL is this run's first try, like the LLM's would be.
+        if writes.get("cache_hit") is not None and (draft := writes.get("draft")) is not None:
+            self._attempt += 1
+            events.append(
+                SqlEvent(attempt=self._attempt, sql=draft.sql, explanation=draft.explanation)
+            )
         return events
 
     def _failed(self, writes: Mapping[str, Any]) -> list[AgentEvent]:

@@ -23,6 +23,7 @@ import { HiddenColumnsNote } from './HiddenValue'
 import { ResultTable } from './ResultTable'
 import { SqlView } from './SqlView'
 import { RowsChip } from './RowsChip'
+import { Provenance } from './Provenance'
 import { UsageLine } from './UsageLine'
 import type { SavedInfo } from './state'
 
@@ -118,9 +119,11 @@ export function AnswerCell({
           </p>
           <CertaintyMeter level={reply.confidence} reasons={reply.confidence_reasons} />
           <RowsChip tags={reply.row_scope} />
-          {!reply.answer_from_llm && <TemplateBadge />}
+          {/* 9.2: a cache hit's sentence is the template's too, and Provenance says why. */}
+          {!reply.answer_from_llm && !reply.cache && <TemplateBadge />}
           <SourceLine sources={reply.sources} />
           <UsageLine usage={reply.usage} />
+          <Provenance reply={reply} />
           <div className="flex flex-wrap gap-2 border-t pt-4">
             <Button
               ref={workButton}

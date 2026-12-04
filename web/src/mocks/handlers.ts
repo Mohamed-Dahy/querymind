@@ -15,7 +15,7 @@ import {
 
 import type { LoginRequest, SignupRequest } from '@/api/auth'
 import type { BoardRequest } from '@/api/boards'
-import type { AskReply, AskRequest } from '@/api/client'
+import type { AskReply, AskRequest, AskResponse } from '@/api/client'
 import type { TokenResponse } from '@/api/session'
 import type { ConversationUpdate } from '@/api/conversations'
 import type { WatchCreate } from '@/api/watches'
@@ -173,6 +173,10 @@ const NEEDS_REPAIR = /\bin each country\b/i
 const BROKEN_STREAM = /\bstream:\s*broken\b/i
 // Mock mode only: "stream: stuck" sends a few steps and then waits forever, to try the Stop button.
 const STUCK_STREAM = /\bstream:\s*stuck\b/i
+// Mock mode only (U7.9a): "cached: …" answers like an answer-cache hit (9.2); "routed: …" like an
+// answer the demo key routed to the small model (9.3), with a trace link (9.1).
+const CACHED = /^cached:/i
+const ROUTED = /^routed:/i
 
 /**
  * A recorded reply and its events that fit the question, so mock mode feels like the real API: a
@@ -197,6 +201,8 @@ function recordedFor(request: AskRequest): { reply: AskReply; events: TraceEvent
     reply: { ...recorded, question, conversation_id },
     events,
   })
+  if (CACHED.test(question)) return fitted(cachedAnswer(), singleStream)
+  if (ROUTED.test(question)) return fitted(routedAnswer(), answerStream)
   if (CHANGES_DATA.test(question)) return fitted(refusal, refusalStream)
   if (AMBIGUOUS.test(question)) return fitted(clarification, clarificationStream)
   if (PER_MONTH.test(question)) return fitted(monthly, monthlyStream)
@@ -204,6 +210,31 @@ function recordedFor(request: AskRequest): { reply: AskReply; events: TraceEvent
   if (ONE_NUMBER.test(question)) return fitted(single, singleStream)
   if (CONTACTS.test(question)) return fitted(contactsAnswer(), answerStream)
   return fitted(answer, answerStream)
+}
+
+/** A cache hit (9.2): the recorded one-number answer, its SQL reused, no LLM call, $0. */
+function cachedAnswer(): AskResponse {
+  return {
+    ...single,
+    answer_from_llm: false,
+    cache: { similarity: 0.97, saved_usd: 0.0006 },
+    usage: single.usage && {
+      ...single.usage,
+      llm_calls: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      cost_usd: 0,
+    },
+  }
+}
+
+/** An answer the demo key routed (9.3), with its trace (9.1). */
+function routedAnswer(): AskResponse {
+  return {
+    ...answer,
+    usage: answer.usage && { ...answer.usage, route: 'easy', small_model: 'openai/gpt-oss-20b' },
+    trace_url: 'https://cloud.langfuse.com/project/demo/traces/0123abcd',
+  }
 }
 
 /** The reply as the real API would send it to this user (U7.2: limited rows say which). */

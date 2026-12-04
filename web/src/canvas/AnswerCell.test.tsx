@@ -83,6 +83,63 @@ describe('AnswerCell', () => {
     expect(screen.queryByText(/AI calls?/)).not.toBeInTheDocument()
   })
 
+  it('says when the SQL was reused from an earlier answer, and what that saved (9.2)', () => {
+    renderAnswer({ answer_from_llm: false, cache: { similarity: 0.97, saved_usd: 0.0006 } })
+
+    expect(
+      screen.getByText(
+        /Reused the SQL of an earlier answer to a 97% similar question · saved about \$0\.0006/,
+      ),
+    ).toBeInTheDocument()
+    // Its template sentence is the cache's doing, not a failed AI answer: no template badge.
+    expect(screen.queryByRole('button', { name: 'Answer from a template' })).toBeNull()
+  })
+
+  it('says the same question when it was asked in the same words', () => {
+    renderAnswer({ cache: { similarity: 1, saved_usd: null } })
+
+    expect(
+      screen.getByText('Reused the SQL of an earlier answer to this question'),
+    ).toBeInTheDocument()
+  })
+
+  it('says which model the demo key routed the SQL to (9.3)', () => {
+    renderAnswer({
+      usage: { ...answer.usage!, route: 'easy', small_model: 'openai/gpt-oss-20b' },
+    })
+    expect(screen.getByText('Easy question: openai/gpt-oss-20b wrote the SQL')).toBeInTheDocument()
+
+    cleanup()
+    renderAnswer({ usage: { ...answer.usage!, route: 'hard', small_model: 'openai/gpt-oss-20b' } })
+    expect(
+      screen.getByText('Hard question: gemini-3.5-flash-lite wrote the SQL'),
+    ).toBeInTheDocument()
+  })
+
+  it('links the trace in a new tab only when there is one (9.1)', () => {
+    renderAnswer()
+    expect(screen.queryByRole('link', { name: /trace/ })).toBeNull()
+
+    cleanup()
+    renderAnswer({ trace_url: 'https://cloud.langfuse.com/project/p/traces/t1' })
+    const link = screen.getByRole('link', {
+      name: 'Open the trace in Langfuse (opens in a new tab)',
+    })
+    expect(link).toHaveAttribute('href', 'https://cloud.langfuse.com/project/p/traces/t1')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('keeps the template badge the first stop with a trace link too', async () => {
+    const user = renderAnswer({
+      answer_from_llm: false,
+      trace_url: 'https://cloud.langfuse.com/project/p/traces/t1',
+    })
+
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Answer from a template' })).toHaveFocus()
+  })
+
   it('says nothing about a database when no known table was read', () => {
     renderAnswer({ sources: [] })
 

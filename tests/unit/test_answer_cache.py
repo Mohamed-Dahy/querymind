@@ -293,3 +293,14 @@ def test_the_reply_and_the_audit_line_say_what_a_hit_saved() -> None:
     assert reply.cache is not None and reply.cache.saved_usd == 0.0006
     line = for_reply(reply, user=TEST_USER, conversation_id=uuid4(), started=0.0)
     assert line.detail == "answer cache: similarity 0.970, saved $0.000600"
+
+
+def test_the_stream_reports_a_hit_s_sql_as_the_first_try(executor: StubExecutor) -> None:
+    from querymind.agent.events import SqlEvent
+
+    cache = MemoryAnswerCache()
+    answer(pipeline(llm(TOP, "Two."), cache), "Top customers by revenue")
+    events = list(pipeline(llm(), cache).stream("Top customers by revenue"))
+
+    tries = [e for e in events if isinstance(e, SqlEvent)]
+    assert [(t.attempt, t.sql) for t in tries] == [(1, TOP.sql + " LIMIT 1001")]
