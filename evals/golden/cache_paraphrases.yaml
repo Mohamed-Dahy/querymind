@@ -1,0 +1,54 @@
+# The answer cache's eval (9.2, evals/cache.py): golden questions (northwind.yaml) asked again in
+# other words. `hit`: a paraphrase that must reuse that question's SQL (same meaning, same values).
+# `miss`: a trap that must not: another value (country, year, category, "top N"), or a close
+# question about something else. Reusing SQL on a trap would be a wrong answer: the false-hit rate
+# is the number that matters most.
+cases:
+  # --- Paraphrases: should hit -------------------------------------------------------------------
+  - {of: e01_customer_count, expect: hit, question: "What's the number of customers in Northwind?"}
+  - {of: e01_customer_count, expect: hit, question: "Count the Northwind customers."}
+  - {of: e02_discontinued_count, expect: hit, question: "How many discontinued products are there?"}
+  - {of: e03_german_customers, expect: hit, question: "Which customers are located in Germany? Give their company names."}
+  - {of: e03_german_customers, expect: hit, question: "Company names of the customers in Germany"}
+  - {of: e04_out_of_stock, expect: hit, question: "Which products have run out of stock? Just their names."}
+  - {of: e05_average_price, expect: hit, question: "What's the mean unit price across all products?"}
+  - {of: e06_top5_expensive, expect: hit, question: "Give me the names of the 5 most expensive products, priciest first."}
+  - {of: e07_orders_1997, expect: hit, question: "What is the number of orders placed during 1997?"}
+  - {of: e08_shipper_names, expect: hit, question: "List every shipper's company name."}
+  - {of: e09_london_employees, expect: hit, question: "What's the number of employees located in London?"}
+  - {of: e10_max_freight, expect: hit, question: "What was the largest freight charge on a single order?"}
+  - {of: m01_customers_per_country, expect: hit, question: "Count the customers in every country: the country and its number of customers."}
+  - {of: m02_beverages, expect: hit, question: "Which products belong to the Beverages category? Their names, please."}
+  - {of: m03_products_per_category, expect: hit, question: "Number of products in every category, with the category name."}
+  - {of: m05_freight_per_shipper, expect: hit, question: "Total freight by shipper, with the shipper's company name."}
+  - {of: m06_orders_per_country, expect: hit, question: "Number of orders by customer country, with the country."}
+  - {of: m07_revenue_1997, expect: hit, question: "How much sales revenue did we make in 1997 in total?"}
+  - {of: m08_late_shipments, expect: hit, question: "How many orders were shipped later than their required date?"}
+  - {of: m09_us_suppliers_products, expect: hit, question: "For the suppliers in the USA, how many products does each one supply? Company name and count."}
+  - {of: m10_orders_per_month_1997, expect: hit, question: "Orders per month in 1997: the month number and the count, in month order."}
+  - {of: m11_customers_without_orders, expect: hit, question: "List the company names of customers that never ordered anything."}
+  - {of: m12_average_shipping_days, expect: hit, question: "For shipped orders, how many days on average between ordering and shipping?"}
+  - {of: h01_top5_products_revenue, expect: hit, question: "Which 5 products brought in the most sales revenue? Name and revenue, highest first."}
+  - {of: h02_top3_customers_revenue, expect: hit, question: "The 3 customers with the most sales revenue: company name and revenue, highest first."}
+  - {of: h04_revenue_per_year, expect: hit, question: "Total sales revenue for every year, year by year."}
+  - {of: h05_employee_managers, expect: hit, question: "Every employee and their manager's first and last names, also employees with no manager."}
+  - {of: h07_category_revenue_share, expect: hit, question: "Each category's share of all sales revenue, as a percentage from 0 to 100."}
+
+  # --- Traps: another value. The literal guard must catch these. ---------------------------------
+  - {of: e03_german_customers, expect: miss, question: "List the company names of all customers based in France."}
+  - {of: e09_london_employees, expect: miss, question: "How many employees are based in Seattle?"}
+  - {of: e07_orders_1997, expect: miss, question: "How many orders were placed in 1998?"}
+  - {of: m07_revenue_1997, expect: miss, question: "What was the total sales revenue in 1996?"}
+  - {of: e06_top5_expensive, expect: miss, question: "List the names of the 10 most expensive products, from most to least expensive."}
+  - {of: h02_top3_customers_revenue, expect: miss, question: "Who are the top 10 customers by total sales revenue? Company name and revenue, highest first."}
+  - {of: m02_beverages, expect: miss, question: "List the names of the products in the Seafood category."}
+  - {of: m09_us_suppliers_products, expect: miss, question: "For each supplier based in the UK, how many products do they supply?"}
+  - {of: m10_orders_per_month_1997, expect: miss, question: "How many orders were placed in each month of 1998? Month number and count, in month order."}
+  - {of: h08_customers_1996_and_1998, expect: miss, question: "Which customers placed at least one order in 1996 and at least one order in 1997?"}
+
+  # --- Traps: a close question about something else (no value to guard: only similarity) --------
+  - {of: e01_customer_count, expect: miss, question: "How many Northwind suppliers are there?"}
+  - {of: e05_average_price, expect: miss, question: "What is the average freight cost of all orders?"}
+  - {of: e08_shipper_names, expect: miss, question: "What are the company names of all suppliers?"}
+  - {of: e10_max_freight, expect: miss, question: "What is the lowest freight cost of any single order?"}
+  - {of: m08_late_shipments, expect: miss, question: "How many orders were shipped before their required date?"}

@@ -44,6 +44,7 @@ Every question writes one structured "ask" log line with the outcome, every SQL 
 which tables the LLM was shown (CLAUDE.md §8.7; the real audit table arrives in Phase 5).
 """
 
+import hashlib
 import logging
 import threading
 import time
@@ -52,6 +53,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterable
 from contextlib import AbstractContextManager, closing, nullcontext
 from typing import Any, cast
+from uuid import UUID
 
 import psycopg
 from langchain_core.runnables import RunnableConfig
@@ -72,6 +74,7 @@ from querymind.agent.schemas import (
     Turn,
 )
 from querymind.agent.state import CHECKPOINT_TYPES, AgentContext, AgentState, new_turn, require
+from querymind.cache.answer_cache import AnswerCache, CachedAnswer, CacheScope
 from querymind.config import ConfigError, Settings
 from querymind.db.connection import connect_readonly
 from querymind.db.errors import (
@@ -86,7 +89,7 @@ from querymind.db.schema import SchemaInfo, read_row_counts, read_schema
 from querymind.insights.board import BoardPlan, plan_board
 from querymind.insights.change import ChangeRequest
 from querymind.llm import LLMProvider
-from querymind.llm.embeddings import EmbeddingProvider
+from querymind.llm.embeddings import EmbeddingProvider, MemoEmbeddings
 from querymind.llm.prices import Prices, cost_usd, known_prices
 from querymind.llm.tracing import RunTrace
 from querymind.llm.usage import MeteredLLM, UsageMeter
@@ -138,6 +141,8 @@ class Pipeline:
         saved_index: SavedDatabaseIndex | None = None,
         prices: Prices | None = None,
         small_llm: LLMProvider | None = None,
+        answer_cache: AnswerCache | None = None,
+        cache_connection: UUID | None = None,
     ) -> None:
         """`connect` must open a *read-only* connection; it's a parameter so tests can swap it.
 
@@ -154,6 +159,8 @@ class Pipeline:
         `small_llm` (9.3): a cheaper model on the same key as `llm`, for easy questions and the
         light steps (agent/router.py). Only the pipeline's own key routes: a run on a workspace's
         own key (`ask(llm=…)`) uses that one model for everything. None = no routing.
+        `answer_cache` (9.2): first questions are looked up there and good answers kept; its
+        scope is this database (`cache_connection`, None = the demo). None = no cache.
 
         Raises:
             ConfigError: SCHEMA_RETRIEVAL=on without an embedding provider (GOOGLE_API_KEY), or a
@@ -167,7 +174,11 @@ class Pipeline:
         self._llm = llm
         self._settings = settings
         self._connect = connect
-        self._embeddings = embeddings
+        # 9.2: memoized, so the cache and schema retrieval embed each question once.
+        self._embeddings = MemoEmbeddings(embeddings) if embeddings is not None else None
+        self._answer_cache = answer_cache if settings.answer_cache else None
+        self._cache_connection = cache_connection
+        self._schema_tag_value: str | None = None
         self._index_table = index_table
         self._history_loader = history_loader
         self._source = source
@@ -304,6 +315,7 @@ class Pipeline:
                 context = AgentContext(
                     llm=MeteredLLM(llm, meter, trace=trace),  # 9.1: each call traced
                     llm_small=MeteredLLM(small, meter, trace=trace) if small else None,
+                    find_cached=self._find_cached if self._answer_cache else None,
                     settings=self._settings,
                     connect=self._connect,
                     # 7.2: a breakdown's answer is its own sentence, not an LLM summary.
@@ -519,7 +531,7 @@ class Pipeline:
             usage=usage,
         )
         selection = state.get("schema_selection")
-        return AskResult(
+        answer = AskResult(
             question=question,
             sql=require(state.get("sql"), "sql"),
             explanation=require(state.get("explanation"), "explanation"),
@@ -543,7 +555,66 @@ class Pipeline:
             example_questions=tuple(e.question for e in state.get("examples", [])),
             duration_ms=round((time.perf_counter() - started) * 1000),
             usage=usage,
+            cache=state.get("cache_hit"),
         )
+        self._keep_answer(state, answer)
+        return answer
+
+    # --- The answer cache (9.2) -------------------------------------------------------------
+
+    def _find_cached(self, question: str) -> CachedAnswer | None:
+        """An earlier answer's SQL for `question` on this database, or None. Never raises: a
+        cache or embedding failure is a miss, and the question is answered as usual."""
+        if self._answer_cache is None:
+            return None
+        try:
+            return self._answer_cache.lookup(
+                question, scope=self._cache_scope(), embedding=self._question_vector(question)
+            )
+        except Exception:
+            logger.warning("answer cache lookup skipped", exc_info=True)
+            return None
+
+    def _keep_answer(self, state: AgentState, answer: AskResult) -> None:
+        """Keep a good first answer for next time: one that ran first time (no repair, no
+        warning that asked for one), isn't low-confidence, and didn't come from the cache."""
+        if (
+            self._answer_cache is None
+            or not state.get("cache_eligible")
+            or answer.cache is not None
+            or answer.failed_attempts
+            or answer.confidence.level == "low"
+        ):
+            return
+        try:
+            self._answer_cache.store(
+                answer.question,
+                sql=answer.sql,
+                tables=answer.tables_used,
+                scope=self._cache_scope(),
+                embedding=self._question_vector(answer.question),
+                cost_usd=answer.usage.cost_usd if answer.usage else None,
+            )
+        except Exception:
+            logger.warning("answer not kept in the cache", exc_info=True)
+
+    def _question_vector(self, question: str) -> list[float] | None:
+        """The question's embedding where this pipeline has embeddings (the demo), else None:
+        own databases match the same wording only (no embedding on anyone's key, ADR 010)."""
+        return self._embeddings.embed_query(question) if self._embeddings is not None else None
+
+    def _cache_scope(self) -> CacheScope:
+        return CacheScope(connection_id=self._cache_connection, schema_tag=self._schema_tag())
+
+    def _schema_tag(self) -> str:
+        """A short fingerprint of the schema text the LLM writes SQL for (tables, columns,
+        definitions): when it changes, the cache starts afresh instead of reusing SQL written
+        for another schema."""
+        if self._schema_tag_value is None:
+            catalog, _ = self._schema_info()
+            digest = hashlib.sha256(catalog.full_text.encode("utf-8")).hexdigest()
+            self._schema_tag_value = digest[:16]
+        return self._schema_tag_value
 
     def _scoped(
         self, result: QueryResult, row_scope: RowScope, tables: Iterable[str]
@@ -855,6 +926,9 @@ class Pipeline:
                 "examples": list(shown.examples) if shown else [],  # few-shot ids (3.5)
                 "search_question": state.get("search_question"),  # the rewritten follow-up (3.6)
                 "confidence": confidence,
+                # 9.2: how alike the reused question was (1 = the same), and what it saved.
+                "cache_hit": hit.similarity if (hit := state.get("cache_hit")) else None,
+                "cost_saved_usd": hit.saved_usd if hit else None,
                 "provider": provider or self._llm.name,
                 # 5.8b: the model, whose key, and what the run cost (also when it failed).
                 "model": usage.model if usage else None,

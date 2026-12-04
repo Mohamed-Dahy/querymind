@@ -150,6 +150,13 @@ class Settings(BaseSettings):
     query_cost_warn: float = Field(default=100_000, gt=0)
     query_cost_max: float | None = Field(default=10_000_000, gt=0)
 
+    # --- Answer cache (9.2): a question asked before reuses its checked SQL (cache/) ---
+    answer_cache: bool = True
+    # How alike two questions' embeddings must be (cosine, 1 = the same) to share SQL; the
+    # literal guard still checks names and numbers. Tuned with `evals.cache`.
+    cache_similarity: float = Field(default=0.95, gt=0, le=1)
+    cache_ttl_days: int = Field(default=30, ge=1, le=365)
+
     # --- Semantic layer (3.1, 3.2) ---
     # Business definitions shown to the LLM (metrics, synonyms, joins), one file per part of the
     # database. In .env: comma-separated, relative to where the app starts (the repo root).

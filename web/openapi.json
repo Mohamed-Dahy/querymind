@@ -283,6 +283,17 @@
             "title": "Attempts",
             "type": "array"
           },
+          "cache": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CacheInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "9.2: set when the SQL came from the answer cache: it was checked and run again now, as you, and the answer is the template's. Null: written for this question"
+          },
           "change": {
             "anyOf": [
               {
@@ -952,6 +963,34 @@
           "joins"
         ],
         "title": "BusinessMeaning",
+        "type": "object"
+      },
+      "CacheInfo": {
+        "description": "9.2: this answer's SQL was reused from an earlier question (no LLM call).",
+        "properties": {
+          "saved_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What answering it the first time cost: what this answer saved (list price)",
+            "title": "Saved Usd"
+          },
+          "similarity": {
+            "description": "1 = the same question; less = a close paraphrase",
+            "title": "Similarity",
+            "type": "number"
+          }
+        },
+        "required": [
+          "similarity",
+          "saved_usd"
+        ],
+        "title": "CacheInfo",
         "type": "object"
       },
       "Catalog": {

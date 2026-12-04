@@ -30,6 +30,7 @@ from langgraph.types import Overwrite
 from querymind.agent.router import Route
 from querymind.agent.schemas import (
     AnswerSummary,
+    CacheHit,
     Clarification,
     ConfidenceLevel,
     FewShotExample,
@@ -38,6 +39,7 @@ from querymind.agent.schemas import (
     SqlDraft,
     Turn,
 )
+from querymind.cache.answer_cache import CachedAnswer
 from querymind.config import Settings
 from querymind.db.executor import QueryResult
 from querymind.insights.change import ChangeRequest
@@ -82,6 +84,11 @@ class AgentState(TypedDict, total=False):
     needs_repair: bool  # True after a failed or suspicious query: route to repair_sql
     answer: AnswerSummary | None
     route: Route | None  # 9.3: easy or hard, set by retrieve_schema when the run can route
+    # 9.2, the answer cache: may this turn be looked up and kept (a first question, not a
+    # "why"), the hit it found, and whether today's checks refused the reused SQL.
+    cache_eligible: bool
+    cache_hit: CacheHit | None
+    cache_refused: bool
     # The conversation so far (2.6): the only field that outlives a turn.
     history: Annotated[list[Turn], keep_last_turns]
 
@@ -113,6 +120,9 @@ def new_turn(*, question: str, schema_text: str, table_names: list[str]) -> Agen
         "needs_repair": False,
         "answer": None,
         "route": None,
+        "cache_eligible": False,
+        "cache_hit": None,
+        "cache_refused": False,
     }
 
 
@@ -123,6 +133,7 @@ CHECKPOINT_TYPES = [
     for cls in (
         QueryResult,
         AnswerSummary,
+        CacheHit,
         Clarification,
         FewShotExample,
         SanityWarning,
@@ -164,6 +175,8 @@ class AgentContext:
     change: ChangeRequest | None = None
     # 9.3: the small model, when the demo key routes (None: every step uses `llm`).
     llm_small: LLMProvider | None = None
+    # 9.2: question → an earlier answer's SQL to reuse, or None (no cache: tests, evals).
+    find_cached: Callable[[str], CachedAnswer | None] | None = None
 
     def llm_for(self, step: str, *, easy: bool = False) -> LLMProvider:
         """The run's LLM for one agent step (9.1: its calls are named after `step` in the trace).

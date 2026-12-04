@@ -191,6 +191,16 @@ class LLMUsage(BaseModel):
     )
 
 
+class CacheHit(BaseModel):
+    """9.2: this answer's SQL came from the answer cache (cache/answer_cache.py), not the LLM."""
+
+    model_config = ConfigDict(frozen=True)
+
+    entry_id: str  # the cache entry, so a wrong answer can drop it (9.5)
+    similarity: float  # 1.0 = the same question; less = a close paraphrase
+    saved_usd: float | None  # what answering it the first time cost: what this hit saved
+
+
 class AskResult(BaseModel):
     """Everything one question produced: what ran, what came back, and the answer."""
 
@@ -216,6 +226,7 @@ class AskResult(BaseModel):
     example_questions: tuple[str, ...] = ()  # the solved examples shown to the LLM
     duration_ms: int | None = None
     usage: LLMUsage | None = None  # 5.8b: model, tokens, cost
+    cache: CacheHit | None = None  # 9.2: the SQL was reused from an earlier question
 
 
 class ClarificationRequest(BaseModel):

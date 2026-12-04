@@ -72,7 +72,14 @@ from querymind.agent.prompts.change_analysis import change_question
 from querymind.agent.rewriter import rewrite_question
 from querymind.agent.router import Route, route
 from querymind.agent.sanity import RETRY_CODES, check_result
-from querymind.agent.schemas import AnswerSummary, SanityWarning, SqlAttempt, Turn
+from querymind.agent.schemas import (
+    AnswerSummary,
+    CacheHit,
+    SanityWarning,
+    SqlAttempt,
+    SqlDraft,
+    Turn,
+)
 from querymind.agent.sql_generator import generate_sql, repair_sql
 from querymind.agent.state import AgentContext, AgentState, require
 from querymind.agent.summarizer import fallback_answer, summarize
@@ -110,12 +117,15 @@ def build_graph(*, checkpointer: BaseCheckpointSaver[str] | None = None) -> Agen
     graph.add_node("summarize", _summarize)
     graph.add_node("remember", _remember)
     graph.add_edge(START, "retrieve_schema")
-    graph.add_edge("retrieve_schema", "generate_sql")
+    # 9.2: a cache hit already has its SQL: straight to run_sql, which checks it as usual.
+    graph.add_conditional_edges("retrieve_schema", _after_retrieve, ["generate_sql", "run_sql"])
     # A draft can be a refusal or a clarifying question instead of SQL (2.4): then stop.
     graph.add_conditional_edges("generate_sql", _after_generate, ["run_sql", "remember"])
     # Conditional edges: the function looks at the state and names the next node.
     graph.add_conditional_edges(
-        "run_sql", _after_run, ["check_result", "repair_sql", "summarize", "remember"]
+        "run_sql",
+        _after_run,
+        ["check_result", "repair_sql", "summarize", "remember", "generate_sql"],
     )
     graph.add_conditional_edges("check_result", _after_check, ["repair_sql", "summarize"])
     # The loop: a repaired query goes back to run_sql, so it is validated again.
@@ -140,7 +150,11 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
             tables=tuple(state["table_names"]),
             schema_tokens=estimate_tokens(state["schema_text"]),
         )
-        return {"schema_selection": full, "route": _route(state, runtime, full.tables)}
+        return {
+            "schema_selection": full,
+            "route": _route(state, runtime, full.tables),
+            **_cached(state, runtime),
+        }
     history = state.get("history", [])
     question = state["question"]
     search_question = question
@@ -167,7 +181,39 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
         "examples": list(selection.examples),  # few-shot (3.5), for the first try and repairs
         "search_question": search_question if search_question != question else None,
         "route": _route(state, runtime, selection.info.tables),
+        **_cached(state, runtime),
     }
+
+
+def _cached(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
+    """9.2: an earlier answer's SQL for this question, if the cache has one.
+
+    Only a first question is looked up (a follow-up's meaning depends on the turns before it),
+    and never a "Why did it change?" run. A hit becomes the draft, so run_sql validates and runs
+    it exactly like the LLM's SQL: this user's tables, masking, rows and the cost check.
+    """
+    find = runtime.context.find_cached
+    if find is None or state.get("history") or runtime.context.change is not None:
+        return {"cache_eligible": False}
+    hit = find(state["question"])
+    if hit is None:
+        return {"cache_eligible": True}
+    logger.info("answer cache hit", extra={"similarity": round(hit.similarity, 4)})
+    return {
+        "cache_eligible": True,
+        "cache_hit": CacheHit(
+            entry_id=str(hit.id), similarity=hit.similarity, saved_usd=hit.source_cost_usd
+        ),
+        "draft": SqlDraft(
+            sql=hit.sql,
+            explanation="This SQL answered the same question before; it ran again now.",
+            tables_used=list(hit.tables),
+        ),
+    }
+
+
+def _after_retrieve(state: AgentState) -> str:
+    return "run_sql" if state.get("cache_hit") is not None else "generate_sql"
 
 
 def _route(
@@ -189,7 +235,7 @@ def _generate_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentSta
         history=state.get("history", []),
         examples=state.get("examples", []),
     )
-    return {"draft": draft}
+    return {"draft": draft, "cache_refused": False}
 
 
 def _sql_question(state: AgentState, runtime: Runtime[AgentContext]) -> str:
@@ -238,6 +284,11 @@ def _run_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
                 )
             )
     except FIXABLE_ERRORS as exc:
+        if state.get("cache_hit") is not None:
+            # 9.2: the reused SQL doesn't pass today (a table hidden since, too heavy...): not
+            # this user's mistake, nor the LLM's. Forget the hit and write SQL as usual.
+            logger.info("cached sql refused", extra={"error": type(exc).__name__})
+            return {"cache_hit": None, "cache_refused": True, "needs_repair": False}
         attempt = failed_attempt(sql, exc)
         logger.info(
             "sql attempt failed",
@@ -260,6 +311,8 @@ def _run_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
 
 def _after_run(state: AgentState, runtime: Runtime[AgentContext]) -> str:
     """Where to go after run_sql: check the result, try again, or stop."""
+    if state.get("cache_refused"):  # 9.2: the reused SQL failed its checks: write new SQL
+        return "generate_sql"
     if not state["needs_repair"]:
         return "check_result"
     if _tries_left(state, runtime):
@@ -311,7 +364,8 @@ def _repair_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState
         history=state.get("history", []),
         examples=state.get("examples", []),
     )
-    return {"draft": draft}
+    # 9.2: a repaired query is the LLM's, not the cached one any more.
+    return {"draft": draft, "cache_hit": None}
 
 
 def _after_repair(state: AgentState) -> str:
@@ -327,7 +381,8 @@ def _after_repair(state: AgentState) -> str:
 def _summarize(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
     """Rows → a plain-language answer, checked against the data (or the templated answer)."""
     result = require(state.get("result"), "result")
-    if runtime.context.summarize_answer:
+    # 9.2: a cache hit is answered by the template: a hit costs no LLM call at all.
+    if runtime.context.summarize_answer and state.get("cache_hit") is None:
         answer = summarize(
             runtime.context.llm_for("summarize"), question=state["question"], result=result
         )

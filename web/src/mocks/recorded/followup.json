@@ -106,5 +106,6 @@
   },
   "change": null,
   "turn": 2,
-  "trace_url": null
+  "trace_url": null,
+  "cache": null
 }

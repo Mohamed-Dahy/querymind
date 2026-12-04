@@ -51,6 +51,7 @@ from querymind.api.schemas import ErrorResponse
 from querymind.api.table_access import router as table_access_router
 from querymind.api.watches import router as watches_router
 from querymind.auth.tokens import TokenService
+from querymind.cache.answer_cache import PostgresAnswerCache
 from querymind.config import get_settings
 from querymind.db.connection import AppPool
 from querymind.llm import (
@@ -178,7 +179,9 @@ def create_app(
             app.state.store = create_store(settings, connect=app_db)
             app.state.explorer = create_explorer(settings)
             app.state.evals = create_evals(settings)
+            answer_cache = PostgresAnswerCache(settings, connect=app_db)  # 9.2
             app.state.pipeline = Pipeline(
+                answer_cache=answer_cache,  # the demo's part: shared, with embeddings
                 llm=create_llm_provider(settings),
                 small_llm=create_small_llm_provider(settings),  # 9.3: None = no routing
                 settings=settings,
@@ -203,6 +206,7 @@ def create_app(
                 ),
                 dictionaries=app.state.onboarding,
                 app_connect=app_db,
+                answer_cache=answer_cache,
             )
             app.state.onboarder = Onboarder(
                 app.state.onboarding,

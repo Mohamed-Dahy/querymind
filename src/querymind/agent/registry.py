@@ -24,6 +24,7 @@ from pydantic import BaseModel, SecretStr
 
 from querymind.agent.pipeline import Pipeline
 from querymind.agent.schemas import AnswerSource, Turn
+from querymind.cache.answer_cache import AnswerCache
 from querymind.config import Settings
 from querymind.db.connection import AppConnect, connect_app
 from querymind.db.remote import connect_remote
@@ -95,6 +96,7 @@ class PipelineRegistry:
         build: BuildPipeline | None = None,
         dictionaries: OnboardingStore | None = None,
         app_connect: AppConnect = connect_app,
+        answer_cache: AnswerCache | None = None,
     ) -> None:
         self.demo = demo
         self._connections = connections
@@ -103,6 +105,7 @@ class PipelineRegistry:
         self._history_loader = history_loader
         self._dictionaries = dictionaries
         self._app_connect = app_connect  # the app database: a saved database's index (5.10b)
+        self._answer_cache = answer_cache  # 9.2: each database's own part of it
         self._build: BuildPipeline = build or self._new_pipeline
         # connection id → (what it was built with: secret id, dictionary version; the pipeline)
         self._cache: OrderedDict[UUID, tuple[tuple[UUID, int], Pipeline]] = OrderedDict()
@@ -181,4 +184,7 @@ class PipelineRegistry:
             ),
             dictionary=dictionary,
             saved_index=SavedDatabaseIndex(record.id, self._app_connect),  # 5.10b: app database
+            # 9.2: this database's own cache; no embeddings here, so the same wording only.
+            answer_cache=self._answer_cache,
+            cache_connection=record.id,
         )

@@ -140,6 +140,7 @@ def test_ask_returns_answer_sql_and_rows() -> None:
         "change": None,  # 7.2: only a "Why did it change?" answer has a breakdown
         "turn": None,  # 8.1: no history store in this app, so the turn wasn't saved
         "trace_url": None,  # 9.1: tracing is off (no Langfuse keys)
+        "cache": None,  # 9.2: written for this question, not reused
     }
     assert pipeline.questions == ["How many customers are there?"]  # whitespace stripped
 

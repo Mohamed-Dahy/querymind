@@ -50,6 +50,7 @@ def for_reply(
     """A question that got a reply: its kind is the outcome; an answer adds its SQL and size."""
     answer = reply if isinstance(reply, AskResponse) else None
     usage = reply.usage
+    cached = answer.cache if answer else None
     return AuditEntry(
         action="ask",
         outcome=reply.kind,
@@ -70,6 +71,12 @@ def for_reply(
         output_tokens=usage.output_tokens if usage else None,
         cost_usd=usage.cost_usd if usage else None,
         trace_id=trace_id,
+        # 9.2: a reused answer says so, and what it saved (the cache's hit rate and savings).
+        detail=(
+            f"answer cache: similarity {cached.similarity:.3f}, saved ${cached.saved_usd or 0:.6f}"
+            if cached
+            else None
+        ),
     )
 
 

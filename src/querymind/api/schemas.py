@@ -83,6 +83,15 @@ class FailedAttempt(BaseModel):
     message: str
 
 
+class CacheInfo(BaseModel):
+    """9.2: this answer's SQL was reused from an earlier question (no LLM call)."""
+
+    similarity: float = Field(description="1 = the same question; less = a close paraphrase")
+    saved_usd: float | None = Field(
+        description="What answering it the first time cost: what this answer saved (list price)"
+    )
+
+
 class AskResponse(BaseModel):
     """The answer, plus everything needed to check it: the SQL that ran and its rows."""
 
@@ -154,6 +163,11 @@ class AskResponse(BaseModel):
         description="This answer's turn number in its conversation, from 1: what a re-run or a "
         "watch (POST /watches) names. Null when history is off (the turn wasn't saved)",
     )
+    cache: CacheInfo | None = Field(
+        default=None,
+        description="9.2: set when the SQL came from the answer cache: it was checked and run "
+        "again now, as you, and the answer is the template's. Null: written for this question",
+    )
     trace_url: str | None = Field(
         default=None,
         description="This question's trace in Langfuse (9.1): only its project's members can open "
@@ -187,6 +201,11 @@ class AskResponse(BaseModel):
             tables_used=list(result.tables_used),
             sources=list(result.sources),
             search_question=result.search_question,
+            cache=(
+                CacheInfo(similarity=result.cache.similarity, saved_usd=result.cache.saved_usd)
+                if result.cache is not None
+                else None
+            ),
             example_questions=list(result.example_questions),
             sql_attempts=result.sql_attempts,
             duration_ms=result.duration_ms,

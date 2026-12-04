@@ -200,13 +200,15 @@ def test_diagram_shows_the_nodes_and_edges() -> None:
     mermaid = build_graph().get_graph().draw_mermaid()
     for edge in [
         "__start__ --> retrieve_schema",  # 3.3: pick the tables first
-        "retrieve_schema --> generate_sql",
+        "retrieve_schema -.-> generate_sql",
+        "retrieve_schema -.-> run_sql",  # 9.2: a cache hit already has its SQL
         "generate_sql -.-> run_sql",
         "generate_sql -.-> remember",  # it refused or asked back: no SQL runs
         "run_sql -.-> check_result",  # dotted = a conditional edge (one of these is taken)
         "run_sql -.-> repair_sql",
         "run_sql -.-> summarize",
         "run_sql -.-> remember",  # every try failed
+        "run_sql -.-> generate_sql",  # 9.2: the reused SQL failed today's checks
         "check_result -.-> summarize",
         "check_result -.-> repair_sql",
         "repair_sql -.-> run_sql",  # the self-correction loop

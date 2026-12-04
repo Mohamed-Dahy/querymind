@@ -1077,6 +1077,8 @@ export interface components {
              * @default []
              */
             attempts: components["schemas"]["FailedAttempt"][];
+            /** @description 9.2: set when the SQL came from the answer cache: it was checked and run again now, as you, and the answer is the template's. Null: written for this question */
+            cache?: components["schemas"]["CacheInfo"] | null;
             /** @description "Why did it change?" (7.2, POST /ask/change/stream): the breakdown, its sentence is `answer`. Null on every other answer */
             change?: components["schemas"]["ChangeBreakdown"] | null;
             /** @description The chart that fits these rows, as column positions (7.1); kind 'none' says why there is none. Null on answers saved before 7.1 */
@@ -1337,6 +1339,22 @@ export interface components {
             metrics: components["schemas"]["MetricMeaning"][];
             /** Tables */
             tables: components["schemas"]["TableMeaning"][];
+        };
+        /**
+         * CacheInfo
+         * @description 9.2: this answer's SQL was reused from an earlier question (no LLM call).
+         */
+        CacheInfo: {
+            /**
+             * Saved Usd
+             * @description What answering it the first time cost: what this answer saved (list price)
+             */
+            saved_usd: number | null;
+            /**
+             * Similarity
+             * @description 1 = the same question; less = a close paraphrase
+             */
+            similarity: number;
         };
         /** Catalog */
         Catalog: {

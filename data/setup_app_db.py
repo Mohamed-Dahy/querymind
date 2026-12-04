@@ -387,6 +387,30 @@ TABLES = (
     # Sign-up doesn't check addresses (open sign-up), so a scheduled report could otherwise be sent
     # to anyone's inbox. NULL = not checked.
     f"ALTER TABLE {SCHEMA}.users ADD COLUMN IF NOT EXISTS email_checked_at timestamptz",
+    # --- The answer cache (9.2, cache/answer_cache.py): a question's checked SQL, for the
+    # next time it (or a close paraphrase) is asked on the same database. Never rows. pgvector is
+    # already in this database (the schema index); here it's for the questions' embeddings.
+    # connection_id NULL = the demo database, shared; else one saved database's (and so one
+    # workspace's): deleting it deletes its entries. NULLS NOT DISTINCT: the demo's NULL counts
+    # as one value, so one entry per question there too.
+    "CREATE EXTENSION IF NOT EXISTS vector",
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.answer_cache (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        connection_id uuid REFERENCES {SCHEMA}.connections (id) ON DELETE CASCADE,
+        schema_tag text NOT NULL CHECK (char_length(schema_tag) <= 64),
+        question text NOT NULL CHECK (char_length(question) <= 2000),
+        norm_question text NOT NULL,
+        sql text NOT NULL,
+        tables text[] NOT NULL DEFAULT '{{}}',
+        embedding vector(768),
+        source_cost_usd numeric(12, 6),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        hits integer NOT NULL DEFAULT 0 CHECK (hits >= 0),
+        last_hit_at timestamptz,
+        UNIQUE NULLS NOT DISTINCT (connection_id, schema_tag, norm_question)
+    )
+    """,
     # Only each link's token hash, like refresh tokens: a database leak gives no working link.
     f"""
     CREATE TABLE IF NOT EXISTS {SCHEMA}.email_checks (
