@@ -2764,6 +2764,34 @@
             "description": "The LLM provider, e.g. groq",
             "title": "Provider",
             "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "enum": [
+                  "easy",
+                  "hard"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "9.3: how the demo key routed the question. easy: the small model wrote the SQL; hard: the strong one (`model`). Null: no routing (own key, or routing off)",
+            "title": "Route"
+          },
+          "small_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "9.3: the small model's id when routing is on (it also writes the summary)",
+            "title": "Small Model"
           }
         },
         "required": [

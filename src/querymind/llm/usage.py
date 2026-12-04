@@ -35,9 +35,18 @@ class UsageMeter:
         self._input = 0
         self._output = 0
         self._unknown = False  # a call whose provider didn't say its tokens
+        # 9.3: the same, per (provider, model), when the caller says which model answered.
+        self._models: dict[tuple[str, str], UsageMeter] = {}
 
-    def add(self, input_tokens: int | None, output_tokens: int | None) -> None:
-        """One more call, with its tokens if the provider reported them."""
+    def add(
+        self,
+        input_tokens: int | None,
+        output_tokens: int | None,
+        *,
+        model: tuple[str, str] | None = None,
+    ) -> None:
+        """One more call, with its tokens if the provider reported them, and which `model`
+        (provider, model id) made it, if known."""
         with self._lock:
             self._calls += 1
             if input_tokens is None or output_tokens is None:
@@ -45,6 +54,13 @@ class UsageMeter:
             else:
                 self._input += input_tokens
                 self._output += output_tokens
+            if model is not None:
+                self._models.setdefault(model, UsageMeter()).add(input_tokens, output_tokens)
+
+    def by_model(self) -> dict[tuple[str, str], "UsageMeter"]:
+        """The calls of each (provider, model) that was named, for pricing each at its own rate."""
+        with self._lock:
+            return dict(self._models)
 
     @property
     def calls(self) -> int:
@@ -102,21 +118,26 @@ class MeteredLLM(LLMProvider):
         )
 
     def _call[R](self, prompt: str, system: str | None, call: Callable[[UsageMeter], R]) -> R:
-        """One call: counted on its own meter, then added to the run's, and traced."""
-        if self._trace is None:
-            return call(self._meter)
-        generation = self._trace.generation(
-            step=self._step, provider=self.name, model=self.model, prompt=prompt, system=system
+        """One call: counted on its own meter, then added to the run's under this model's name
+        (9.3: a run can use two models), and traced."""
+        generation = (
+            self._trace.generation(
+                step=self._step, provider=self.name, model=self.model, prompt=prompt, system=system
+            )
+            if self._trace is not None
+            else None
         )
         own = UsageMeter()
         try:
             result = call(own)
         except BaseException as exc:
-            generation.failed(exc, self._spent(own))
+            if generation is not None:
+                generation.failed(exc, self._spent(own))
             raise
         finally:
-            self._meter.add(own.input_tokens, own.output_tokens)
-        generation.done(_text(result), self._spent(own))
+            self._meter.add(own.input_tokens, own.output_tokens, model=(self.name, self.model))
+        if generation is not None:
+            generation.done(_text(result), self._spent(own))
         return result
 
     def _spent(self, own: UsageMeter) -> CallUsage:

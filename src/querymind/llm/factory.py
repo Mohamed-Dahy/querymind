@@ -32,6 +32,14 @@ def create_llm_provider(settings: Settings) -> LLMProvider:
             assert_never(settings.llm_provider)
 
 
+def create_small_llm_provider(settings: Settings) -> LLMProvider | None:
+    """9.3: the same provider and key with ROUTER_SMALL_MODEL, or None when routing is off."""
+    if not settings.router_small_model:
+        return None
+    field = f"{settings.llm_provider}_model"  # groq_model or gemini_model
+    return create_llm_provider(settings.model_copy(update={field: settings.router_small_model}))
+
+
 def create_llm_provider_for(
     provider: ProviderId,
     model: str,

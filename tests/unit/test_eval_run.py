@@ -312,6 +312,7 @@ def test_audit_capture_adds_up_llm_calls_and_tokens() -> None:
         llm_calls=3,
         input_tokens=2100,
         output_tokens=120,
+        cost_usd=None,  # 9.3: these lines name no priced model, so the cost is unknown
     )  # the audit line didn't wipe the tokens
 
 

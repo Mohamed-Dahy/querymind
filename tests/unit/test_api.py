@@ -46,6 +46,8 @@ USAGE_JSON = {
     "input_tokens": 1200,
     "output_tokens": 300,
     "cost_usd": 0.00018,
+    "route": None,  # 9.3: no routing
+    "small_model": None,
 }
 
 RESULT = AskResult(

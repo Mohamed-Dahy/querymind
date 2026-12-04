@@ -53,7 +53,11 @@ from querymind.api.watches import router as watches_router
 from querymind.auth.tokens import TokenService
 from querymind.config import get_settings
 from querymind.db.connection import AppPool
-from querymind.llm import create_embedding_provider, create_llm_provider
+from querymind.llm import (
+    create_embedding_provider,
+    create_llm_provider,
+    create_small_llm_provider,
+)
 from querymind.llm.tracing import NoTracer, Tracer, make_tracer
 from querymind.llm.workspace import WorkspaceLLMs
 from querymind.logging_setup import configure_logging
@@ -176,6 +180,7 @@ def create_app(
             app.state.evals = create_evals(settings)
             app.state.pipeline = Pipeline(
                 llm=create_llm_provider(settings),
+                small_llm=create_small_llm_provider(settings),  # 9.3: None = no routing
                 settings=settings,
                 embeddings=create_embedding_provider(settings),  # schema retrieval (3.3)
                 history_loader=(

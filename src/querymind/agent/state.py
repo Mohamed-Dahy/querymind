@@ -27,6 +27,7 @@ from typing import Annotated, TypedDict
 import psycopg
 from langgraph.types import Overwrite
 
+from querymind.agent.router import Route
 from querymind.agent.schemas import (
     AnswerSummary,
     Clarification,
@@ -80,6 +81,7 @@ class AgentState(TypedDict, total=False):
     attempts: Annotated[list[SqlAttempt], operator.add]
     needs_repair: bool  # True after a failed or suspicious query: route to repair_sql
     answer: AnswerSummary | None
+    route: Route | None  # 9.3: easy or hard, set by retrieve_schema when the run can route
     # The conversation so far (2.6): the only field that outlives a turn.
     history: Annotated[list[Turn], keep_last_turns]
 
@@ -110,6 +112,7 @@ def new_turn(*, question: str, schema_text: str, table_names: list[str]) -> Agen
         "attempts": Overwrite([]),  # type: ignore[typeddict-item]
         "needs_repair": False,
         "answer": None,
+        "route": None,
     }
 
 
@@ -138,6 +141,11 @@ def require[T](value: T | None, field: str) -> T:
     return value
 
 
+# 9.3: steps light enough for the small model on every question: rewriting a follow-up for the
+# search, reranking tables, and putting the rows into a sentence.
+SMALL_STEPS = frozenset({"rewrite", "rerank", "summarize"})
+
+
 @dataclass(frozen=True)
 class AgentContext:
     """The tools one run uses. Not saved with the state."""
@@ -154,7 +162,18 @@ class AgentContext:
     # 7.2: a "Why did it change?" run: the SQL must return the breakdown's 4 columns (the
     # prompt adds how, check_result repairs another shape). None: an ordinary question.
     change: ChangeRequest | None = None
+    # 9.3: the small model, when the demo key routes (None: every step uses `llm`).
+    llm_small: LLMProvider | None = None
 
-    def llm_for(self, step: str) -> LLMProvider:
-        """The run's LLM for one agent step (9.1: its calls are named after `step` in the trace)."""
-        return self.llm.for_step(step) if isinstance(self.llm, MeteredLLM) else self.llm
+    def llm_for(self, step: str, *, easy: bool = False) -> LLMProvider:
+        """The run's LLM for one agent step (9.1: its calls are named after `step` in the trace).
+
+        9.3, with a small model: the light steps (`SMALL_STEPS`) always use it; `generate_sql` only
+        for an easy question; a repair always uses the strong model, so a small model's mistake
+        is fixed by the big one.
+        """
+        small = self.llm_small is not None and (
+            step in SMALL_STEPS or (step == "generate_sql" and easy)
+        )
+        llm = self.llm_small if small and self.llm_small is not None else self.llm
+        return llm.for_step(step) if isinstance(llm, MeteredLLM) else llm

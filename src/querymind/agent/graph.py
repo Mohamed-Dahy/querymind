@@ -60,6 +60,7 @@ Print the current diagram with `uv run python scripts/show_graph.py`.
 """
 
 import logging
+from collections.abc import Sequence
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -69,6 +70,7 @@ from langgraph.runtime import Runtime
 from querymind.agent.events import VALIDATED_SIGNAL
 from querymind.agent.prompts.change_analysis import change_question
 from querymind.agent.rewriter import rewrite_question
+from querymind.agent.router import Route, route
 from querymind.agent.sanity import RETRY_CODES, check_result
 from querymind.agent.schemas import AnswerSummary, SanityWarning, SqlAttempt, Turn
 from querymind.agent.sql_generator import generate_sql, repair_sql
@@ -138,7 +140,7 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
             tables=tuple(state["table_names"]),
             schema_tokens=estimate_tokens(state["schema_text"]),
         )
-        return {"schema_selection": full}
+        return {"schema_selection": full, "route": _route(state, runtime, full.tables)}
     history = state.get("history", [])
     question = state["question"]
     search_question = question
@@ -164,13 +166,24 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
         "schema_selection": selection.info,
         "examples": list(selection.examples),  # few-shot (3.5), for the first try and repairs
         "search_question": search_question if search_question != question else None,
+        "route": _route(state, runtime, selection.info.tables),
     }
+
+
+def _route(
+    state: AgentState, runtime: Runtime[AgentContext], tables: Sequence[str]
+) -> Route | None:
+    """9.3: easy or hard, from the question and the tables just picked; None when this run has
+    no small model (an own key, or ROUTER_SMALL_MODEL unset)."""
+    if runtime.context.llm_small is None:
+        return None
+    return route(state["question"], history=state.get("history", []), tables=tables)
 
 
 def _generate_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
     """Question + schema + the conversation so far → the LLM's SQL draft (not trusted yet)."""
     draft = generate_sql(
-        runtime.context.llm_for("generate_sql"),
+        runtime.context.llm_for("generate_sql", easy=state.get("route") == "easy"),
         schema_text=state["schema_text"],
         question=_sql_question(state, runtime),
         history=state.get("history", []),

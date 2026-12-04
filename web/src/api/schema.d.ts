@@ -2170,6 +2170,16 @@ export interface components {
              * @description The LLM provider, e.g. groq
              */
             provider: string;
+            /**
+             * Route
+             * @description 9.3: how the demo key routed the question. easy: the small model wrote the SQL; hard: the strong one (`model`). Null: no routing (own key, or routing off)
+             */
+            route?: ("easy" | "hard") | null;
+            /**
+             * Small Model
+             * @description 9.3: the small model's id when routing is on (it also writes the summary)
+             */
+            small_model?: string | null;
         };
         /** LoginRequest */
         LoginRequest: {

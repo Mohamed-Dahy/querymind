@@ -180,6 +180,15 @@ class LLMUsage(BaseModel):
     cost_usd: float | None = Field(
         description="At list price, in US dollars; null = a model QueryMind has no price for"
     )
+    route: Literal["easy", "hard"] | None = Field(
+        default=None,
+        description="9.3: how the demo key routed the question. easy: the small model wrote the "
+        "SQL; hard: the strong one (`model`). Null: no routing (own key, or routing off)",
+    )
+    small_model: str | None = Field(
+        default=None,
+        description="9.3: the small model's id when routing is on (it also writes the summary)",
+    )
 
 
 class AskResult(BaseModel):

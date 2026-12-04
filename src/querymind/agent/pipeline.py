@@ -137,6 +137,7 @@ class Pipeline:
         dictionary: DataDictionary | None = None,
         saved_index: SavedDatabaseIndex | None = None,
         prices: Prices | None = None,
+        small_llm: LLMProvider | None = None,
     ) -> None:
         """`connect` must open a *read-only* connection; it's a parameter so tests can swap it.
 
@@ -150,6 +151,9 @@ class Pipeline:
         first question, so a dropped table or column is simply left out. `saved_index` (5.10b): that
         database's schema index lives in the app database and is searched by keyword only.
         `prices` (5.8b) prices each run's tokens; None = the package's list (llm/prices.yaml).
+        `small_llm` (9.3): a cheaper model on the same key as `llm`, for easy questions and the
+        light steps (agent/router.py). Only the pipeline's own key routes: a run on a workspace's
+        own key (`ask(llm=…)`) uses that one model for everything. None = no routing.
 
         Raises:
             ConfigError: SCHEMA_RETRIEVAL=on without an embedding provider (GOOGLE_API_KEY), or a
@@ -170,6 +174,7 @@ class Pipeline:
         self._dictionary = dictionary
         self._saved_index = saved_index
         self._prices = prices or known_prices()
+        self._small_llm = small_llm
         # The serializer may only rebuild our own state classes from a saved checkpoint.
         serde = JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_TYPES)
         self._checkpointer = InMemorySaver(serde=serde)
@@ -276,6 +281,7 @@ class Pipeline:
         started = time.perf_counter()
         own_key = llm is not None  # 5.8: the workspace's own key, else the pipeline's (ours)
         llm = llm or self._llm
+        small = None if own_key else self._small_llm  # 9.3: only our own key routes
         # 5.8b: this run's calls and tokens. Its own meter, so runs at the same time never mix.
         meter = UsageMeter()
         state: AgentState = {"question": question}
@@ -297,6 +303,7 @@ class Pipeline:
                 )
                 context = AgentContext(
                     llm=MeteredLLM(llm, meter, trace=trace),  # 9.1: each call traced
+                    llm_small=MeteredLLM(small, meter, trace=trace) if small else None,
                     settings=self._settings,
                     connect=self._connect,
                     # 7.2: a breakdown's answer is its own sentence, not an LLM summary.
@@ -339,7 +346,7 @@ class Pipeline:
                     started=started,
                     conversation_id=conversation_id,
                     provider=llm.name,
-                    usage=self._usage(llm, own_key, meter),
+                    usage=self._usage(llm, own_key, meter, state, small),
                 )
                 raise
             except Exception as exc:
@@ -350,12 +357,12 @@ class Pipeline:
                     started=started,
                     conversation_id=conversation_id,
                     provider=llm.name,
-                    usage=self._usage(llm, own_key, meter),
+                    usage=self._usage(llm, own_key, meter, state, small),
                 )
                 raise
             finally:
                 self._keep_or_forget(thread_id, keep=conversation_id is not None)
-        usage = self._usage(llm, own_key, meter)
+        usage = self._usage(llm, own_key, meter, state, small)
         yield Finished(
             self._finish(
                 question,
@@ -552,9 +559,17 @@ class Pipeline:
             return result
         return result.model_copy(update={"row_scope": sorted(row_scope)})
 
-    def _usage(self, llm: LLMProvider, own_key: bool, meter: UsageMeter) -> LLMUsage:
+    def _usage(
+        self,
+        llm: LLMProvider,
+        own_key: bool,
+        meter: UsageMeter,
+        state: AgentState,
+        small: LLMProvider | None = None,
+    ) -> LLMUsage:
         """What the run cost so far: its model, whose key, its calls and tokens, and their list
-        price when the model is in the price list (else null, never a guess)."""
+        price when the model is in the price list (else null, never a guess). 9.3: with a small
+        model too, each model's tokens are priced at its own rate; `model` stays the strong one."""
         return LLMUsage(
             provider=llm.name,
             model=llm.model,
@@ -562,10 +577,25 @@ class Pipeline:
             llm_calls=meter.calls,
             input_tokens=meter.input_tokens,
             output_tokens=meter.output_tokens,
-            cost_usd=cost_usd(
-                self._prices, llm.name, llm.model, meter.input_tokens, meter.output_tokens
-            ),
+            cost_usd=self._cost(llm, meter),
+            route=state.get("route"),
+            small_model=small.model if small is not None else None,
         )
+
+    def _cost(self, llm: LLMProvider, meter: UsageMeter) -> float | None:
+        """Each model's tokens at its list price, added up; None if any model isn't priced."""
+        models = meter.by_model()
+        if not models:  # no call named its model (none made yet): the strong model's rate
+            return cost_usd(
+                self._prices, llm.name, llm.model, meter.input_tokens, meter.output_tokens
+            )
+        costs = [
+            cost_usd(self._prices, provider, model, part.input_tokens, part.output_tokens)
+            for (provider, model), part in models.items()
+        ]
+        if any(cost is None for cost in costs):
+            return None
+        return round(sum(cost for cost in costs if cost is not None), 6)
 
     def _schema_info(self) -> tuple[SchemaCatalog, SchemaRetriever | None]:
         """The schema with its prompt texts, and the retriever if retrieval is on. Read once

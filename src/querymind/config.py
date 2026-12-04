@@ -131,6 +131,9 @@ class Settings(BaseSettings):
     # Each provider has its own key + model; only the active provider's pair is required.
     groq_api_key: SecretStr | None = None
     groq_model: str | None = None
+    # 9.3: a cheaper model of the same provider (and key) for easy questions and the light steps
+    # (agent/router.py), e.g. openai/gpt-oss-20b on Groq. Unset = no routing. Our key only.
+    router_small_model: str | None = None
     google_api_key: SecretStr | None = None
     gemini_model: str | None = None
 
