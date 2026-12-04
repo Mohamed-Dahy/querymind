@@ -19,6 +19,7 @@ import type { AskReply, AskRequest, AskResponse } from '@/api/client'
 import type { TokenResponse } from '@/api/session'
 import type { ConversationUpdate } from '@/api/conversations'
 import type { WatchCreate } from '@/api/watches'
+import type { Rating, ReviewFilter } from '@/api/feedback'
 import type { Catalog } from '@/api/explorer'
 import type { MemberInfo, Role } from '@/api/members'
 import type { RestrictedRole } from '@/api/permissions'
@@ -51,6 +52,16 @@ import {
   type MockErrorCode,
 } from './fixtures'
 import { mockAuditPage } from './audit'
+import {
+  approveMockFeedback,
+  dismissMockFeedback,
+  mockExamples,
+  mockRatings,
+  mockReviewQueue,
+  rateMockTurn,
+  removeMockExample,
+  unrateMockTurn,
+} from './feedback'
 import {
   addMockWatch,
   confirmMockEmail,
@@ -487,6 +498,56 @@ export const handlers = [
   }),
   http.post('/api/inbox/:id/read', ({ params }) => {
     readMockItems(String(params['id']))
+    return new HttpResponse(null, { status: 204 })
+  }),
+  // 👍/👎 and the admins' review (U7.9b, 9.5): mocks/feedback.ts.
+  http.get('/api/conversations/:id/feedback', ({ params }) =>
+    HttpResponse.json({ ratings: mockRatings(String(params['id'])) }),
+  ),
+  http.put('/api/conversations/:id/turns/:n/feedback', async ({ params, request }) => {
+    const { rating, comment } = (await request.json()) as {
+      rating: Rating
+      comment?: string | null
+    }
+    return HttpResponse.json(
+      rateMockTurn(String(params['id']), Number(params['n']), rating, comment ?? null),
+    )
+  }),
+  http.delete('/api/conversations/:id/turns/:n/feedback', ({ params }) => {
+    unrateMockTurn(String(params['id']), Number(params['n']))
+    return new HttpResponse(null, { status: 204 })
+  }),
+  http.get('/api/admin/feedback', ({ request }) => {
+    if (currentMockUser().role !== 'admin') return apiError('forbidden')
+    const query = new URL(request.url).searchParams
+    const status = query.get('status')
+    const filter: ReviewFilter =
+      status === 'approved' || status === 'dismissed'
+        ? status
+        : query.get('rating') === 'wrong'
+          ? 'wrong'
+          : 'good'
+    return HttpResponse.json({ items: mockReviewQueue(filter) })
+  }),
+  http.post('/api/admin/feedback/:id/approve', ({ params }) => {
+    if (currentMockUser().role !== 'admin') return apiError('forbidden')
+    const example = approveMockFeedback(String(params['id']))
+    if (example === undefined) return apiError('feedback_not_found')
+    return example ? HttpResponse.json(example) : apiError('feedback_not_approvable')
+  }),
+  http.post('/api/admin/feedback/:id/dismiss', ({ params }) => {
+    if (currentMockUser().role !== 'admin') return apiError('forbidden')
+    const item = dismissMockFeedback(String(params['id']))
+    return item ? HttpResponse.json(item) : apiError('feedback_not_found')
+  }),
+  http.get('/api/admin/examples', () =>
+    currentMockUser().role === 'admin'
+      ? HttpResponse.json({ examples: mockExamples() })
+      : apiError('forbidden'),
+  ),
+  http.delete('/api/admin/examples/:id', ({ params }) => {
+    if (currentMockUser().role !== 'admin') return apiError('forbidden')
+    removeMockExample(String(params['id']))
     return new HttpResponse(null, { status: 204 })
   }),
   // The email check (8.3): the mock "sends" MOCK_CHECK_TOKEN's link.

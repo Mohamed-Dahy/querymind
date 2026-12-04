@@ -93,6 +93,13 @@ export const ROUTES: { path: string; heading: string; title: string; code?: stri
     title: 'Databases · Settings · QueryMind',
     code: 'src/settings/SettingsLayout.tsx',
   },
+  // U7.9b: the admins' review of 👍/👎 (the mock API's seed: one of each, one learned example).
+  {
+    path: '/settings/feedback',
+    heading: 'Settings',
+    title: 'Feedback · Settings · QueryMind',
+    code: 'src/settings/SettingsLayout.tsx',
+  },
   { path: '/no/such/page', heading: 'Page not found', title: 'Page not found · QueryMind' },
   {
     // The public front page (U8.4): outside the shell, like the style guide.

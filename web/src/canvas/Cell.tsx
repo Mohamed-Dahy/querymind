@@ -12,6 +12,7 @@ import { DrawPath, Reveal } from '@/motion'
 import { AgentRail } from './AgentRail'
 import { ClarificationCell } from './ClarificationCell'
 import { ErrorCell } from './ErrorCell'
+import { FeedbackButtons } from './FeedbackButtons'
 import { RefusalCell } from './RefusalCell'
 import { SaveQuestionButton } from './SaveQuestionButton'
 import { WatchActions } from './WatchActions'
@@ -207,6 +208,12 @@ function CellBody({
                 )}
                 {/* 8.1: a fresh answer carries its saved turn; a reopened one has it from history. */}
                 <WatchActions reply={reply} turn={reply.turn ?? cell.saved?.n} cellId={cell.id} />
+                {/* 9.5: 👍/👎 on the saved turn, for an admin to review. */}
+                <FeedbackButtons
+                  conversationId={reply.conversation_id}
+                  turn={reply.turn ?? cell.saved?.n}
+                  cellId={cell.id}
+                />
               </>
             }
           />

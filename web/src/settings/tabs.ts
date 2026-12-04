@@ -1,4 +1,12 @@
-import { Database, KeyRound, ScrollText, ShieldCheck, Users, type LucideIcon } from 'lucide-react'
+import {
+  Database,
+  KeyRound,
+  MessageSquareHeart,
+  ScrollText,
+  ShieldCheck,
+  Users,
+  type LucideIcon,
+} from 'lucide-react'
 
 import type { Me } from '@/api/session'
 
@@ -50,6 +58,14 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
     label: 'Audit log',
     Icon: ScrollText,
     keywords: ['history', 'activity', 'log', 'who asked', 'sql', 'logins', 'security'],
+    adminOnly: true,
+  },
+  {
+    // 9.5 (U7.9b): the 👍/👎 queue and the learned examples made from it.
+    path: 'feedback',
+    label: 'Feedback',
+    Icon: MessageSquareHeart,
+    keywords: ['ratings', 'thumbs', 'good answer', 'wrong answer', 'examples', 'review', 'learn'],
     adminOnly: true,
   },
 ]

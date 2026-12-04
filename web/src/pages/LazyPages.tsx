@@ -19,6 +19,7 @@ const DictionaryReview = lazy(() => import('@/settings/DictionaryReview'))
 const MembersSettings = lazy(() => import('@/settings/MembersSettings'))
 const PermissionsSettings = lazy(() => import('@/settings/PermissionsSettings'))
 const AuditSettings = lazy(() => import('@/settings/AuditSettings'))
+const FeedbackSettings = lazy(() => import('@/settings/FeedbackSettings'))
 const AlertsPage = lazy(() => import('./AlertsPage'))
 const VerifyEmailPage = lazy(() => import('./VerifyEmailPage'))
 // The public front page (U8.4): visitors only, so the app's users never download it.
@@ -170,6 +171,14 @@ export function LazyAuditSettings() {
   return (
     <Suspense fallback={<TabSkeleton />}>
       <AuditSettings />
+    </Suspense>
+  )
+}
+
+export function LazyFeedbackSettings() {
+  return (
+    <Suspense fallback={<TabSkeleton />}>
+      <FeedbackSettings />
     </Suspense>
   )
 }

@@ -10,6 +10,7 @@ import {
   LazyAblationsPage,
   LazyAlertsPage,
   LazyAuditSettings,
+  LazyFeedbackSettings,
   LazyEvalsPage,
   LazyExplorePage,
   LazyDatabasesSettings,
@@ -183,6 +184,11 @@ export const routes: RouteObject[] = [
             path: 'audit',
             element: <LazyAuditSettings />,
             handle: { title: 'Audit log · Settings' } satisfies RouteHandle,
+          },
+          {
+            path: 'feedback',
+            element: <LazyFeedbackSettings />,
+            handle: { title: 'Feedback · Settings' } satisfies RouteHandle,
           },
           // A database's descriptions, to review (U7.1c): under the Databases tab, which stays lit.
           {
