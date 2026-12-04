@@ -1205,7 +1205,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "unsafe" | "db_error" | "timeout" | "suspicious";
+            kind: "unsafe" | "db_error" | "timeout" | "suspicious" | "too_heavy";
             /** Message */
             message: string;
             /**
@@ -1988,7 +1988,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "unsafe" | "db_error" | "timeout" | "suspicious";
+            kind: "unsafe" | "db_error" | "timeout" | "suspicious" | "too_heavy";
             /** Message */
             message: string;
             /** Sql */

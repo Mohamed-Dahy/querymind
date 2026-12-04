@@ -79,7 +79,7 @@ class FailedAttempt(BaseModel):
     """A SQL try that failed or looked wrong before the answer. No hint written for the LLM."""
 
     sql: str
-    kind: Literal["unsafe", "db_error", "timeout", "suspicious"]
+    kind: Literal["unsafe", "db_error", "timeout", "suspicious", "too_heavy"]  # too_heavy: 9.4
     message: str
 
 

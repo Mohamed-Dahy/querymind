@@ -6,13 +6,17 @@ join is covered by tests/integration/test_executor.py.
 
 from contextlib import nullcontext
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
 
 from querymind.agent.confidence import score_confidence
+from querymind.agent.events import AttemptFailedEvent, TraceBuilder
 from querymind.agent.registry import database_settings
 from querymind.agent.sanity import check_result
+from querymind.agent.schemas import AnswerSummary, AskResult, SqlAttempt
+from querymind.api.schemas import AskResponse
 from querymind.config import Settings
 from querymind.db.errors import QueryTooHeavyError
 from querymind.db.executor import QueryResult, execute_query
@@ -200,3 +204,40 @@ def test_a_heavy_query_doesn_t_lower_the_confidence() -> None:
     )
     assert confidence.level == "high"
     assert confidence.reasons == ()
+
+
+# --- A too heavy attempt is reported like any failed try (/ask and /ask/stream) ----------------
+
+TOO_HEAVY = SqlAttempt(
+    sql="SELECT count(*) FROM orders, orders AS b LIMIT 1001",
+    error_kind="too_heavy",
+    message="The query would take too much work on the database, so it wasn't run.",
+    detail="The planner estimates a cost of 30,000,000.",
+)
+
+
+def test_the_reply_lists_a_too_heavy_try() -> None:
+    result = AskResult(
+        question="q",
+        sql="SELECT 1 LIMIT 1001",
+        explanation="",
+        result=HEAVY,
+        answer=AnswerSummary(text="1.", from_llm=True),
+        confidence=score_confidence(
+            failed_attempts=[TOO_HEAVY], warnings=[], truncated=False, self_assessment=None
+        ),
+        failed_attempts=(TOO_HEAVY,),
+    )
+    reply = AskResponse.from_result(result, conversation_id=uuid4())
+    assert [a.kind for a in reply.attempts] == ["too_heavy"]
+
+
+def test_the_stream_reports_a_too_heavy_try() -> None:
+    builder = TraceBuilder(total_tables=2)
+    builder.events("tasks", {"id": "t1", "name": "run_sql", "input": {}, "triggers": []})
+    events = builder.events(
+        "tasks",
+        {"id": "t1", "name": "run_sql", "error": None, "result": {"attempts": [TOO_HEAVY]}},
+    )
+    failed = [e for e in events if isinstance(e, AttemptFailedEvent)]
+    assert [e.kind for e in failed] == ["too_heavy"]

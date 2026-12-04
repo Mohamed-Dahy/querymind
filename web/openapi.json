@@ -552,7 +552,8 @@
               "unsafe",
               "db_error",
               "timeout",
-              "suspicious"
+              "suspicious",
+              "too_heavy"
             ],
             "title": "Kind",
             "type": "string"
@@ -2393,7 +2394,8 @@
               "unsafe",
               "db_error",
               "timeout",
-              "suspicious"
+              "suspicious",
+              "too_heavy"
             ],
             "title": "Kind",
             "type": "string"
