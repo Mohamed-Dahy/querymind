@@ -75,6 +75,7 @@ from querymind.agent.sanity import RETRY_CODES, check_result
 from querymind.agent.schemas import (
     AnswerSummary,
     CacheHit,
+    FewShotExample,
     SanityWarning,
     SqlAttempt,
     SqlDraft,
@@ -153,6 +154,7 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
         return {
             "schema_selection": full,
             "route": _route(state, runtime, full.tables),
+            "examples": _with_learned(state, runtime, [], shown=full.tables),
             **_cached(state, runtime),
         }
     history = state.get("history", [])
@@ -178,11 +180,48 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
         "schema_text": selection.schema_text,
         "repair_schema_text": selection.repair_schema_text,
         "schema_selection": selection.info,
-        "examples": list(selection.examples),  # few-shot (3.5), for the first try and repairs
+        # few-shot (3.5), for the first try and repairs; 9.5: the workspace's learned ones first
+        "examples": _with_learned(
+            state, runtime, list(selection.examples), shown=selection.info.tables
+        ),
         "search_question": search_question if search_question != question else None,
         "route": _route(state, runtime, selection.info.tables),
         **_cached(state, runtime),
     }
+
+
+def _with_learned(
+    state: AgentState,
+    runtime: Runtime[AgentContext],
+    examples: list[FewShotExample],
+    *,
+    shown: Sequence[str],
+) -> list[FewShotExample]:
+    """9.5: this workspace's learned examples for the question, before the YAML ones.
+
+    The same rules as the YAML examples (semantic/retrieval.py): every table it reads is in the
+    prompt (`shown`, already only tables this user may see, 5.2), and for a masked user the PII
+    guard would let it run (5.4). Still at most FEW_SHOT_EXAMPLES in all (0 = none, the ablation).
+    A failed lookup only loses the learned ones.
+    """
+    find = runtime.context.find_examples
+    limit = runtime.context.settings.few_shot_examples
+    if find is None or limit == 0:
+        return examples
+    try:
+        learned = find(state["question"], limit)
+    except Exception:
+        logger.warning("learned examples skipped", exc_info=True)
+        return examples
+    guard = runtime.context.pii_guard
+    visible = set(shown)
+    picked = [
+        example.as_few_shot()
+        for example in learned
+        if set(example.tables) <= visible and (guard is None or guard.allows(example.sql))
+    ]
+    seen = {example.question for example in picked}
+    return [*picked, *(e for e in examples if e.question not in seen)][:limit]
 
 
 def _cached(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:

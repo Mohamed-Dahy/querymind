@@ -91,5 +91,13 @@ class EmailCheckLimitError(StoreError):
     """Too many check links asked for in the last hour (8.3). Safe to show."""
 
 
+class FeedbackNotFoundError(StoreError):
+    """No such rating or learned example in this workspace (9.5). Safe to show."""
+
+
+class FeedbackStateError(StoreError):
+    """The rating can't be used that way, e.g. a 👎 as an example (9.5). Safe to show."""
+
+
 class EmailOffError(StoreError):
     """This server has no SMTP set up, so no email can be sent or checked (8.3). Safe to show."""

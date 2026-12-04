@@ -102,6 +102,8 @@ class AnswerCache(Protocol):
         cost_usd: float | None,
     ) -> None: ...
 
+    def forget(self, connection_id: UUID | None, sql: str) -> None: ...
+
 
 # --- Matching (pure: shared by both stores) ---------------------------------------------------
 
@@ -293,6 +295,14 @@ class MemoryAnswerCache:
         with self._lock:
             self.entries = [e for e in self.entries if e.id != entry_id]
 
+    def forget(self, connection_id: UUID | None, sql: str) -> None:
+        with self._lock:
+            self.entries = [
+                e
+                for e in self.entries
+                if not (e.scope.connection_id == connection_id and e.sql == sql)
+            ]
+
 
 # --- In the app's database (querymind_app.answer_cache, data/setup_app_db.py) -----------------
 
@@ -371,9 +381,19 @@ class PostgresAnswerCache:
             logger.warning("answer cache store failed", exc_info=True)
 
     def delete(self, entry_id: UUID) -> None:
-        """Drop one entry (9.5: its answer was marked wrong)."""
+        """Drop one entry."""
         with self._connect(self._settings) as conn:
             conn.execute("DELETE FROM querymind_app.answer_cache WHERE id = %s", (entry_id,))
+
+    def forget(self, connection_id: UUID | None, sql: str) -> None:
+        """9.5: an answer was marked wrong: never reuse its SQL on that database again (until
+        it is answered, and kept, anew). Whatever question it was kept under."""
+        with self._connect(self._settings) as conn:
+            conn.execute(
+                "DELETE FROM querymind_app.answer_cache "
+                "WHERE connection_id IS NOT DISTINCT FROM %s AND sql = %s",
+                (connection_id, sql),
+            )
 
     def _candidates(
         self, question: str, scope: CacheScope, embedding: Sequence[float] | None

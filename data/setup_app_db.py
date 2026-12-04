@@ -60,6 +60,10 @@ AUDIT_ACTIONS = (
     "watch_deleted",
     "watch_ran",
     "email_checked",
+    "feedback_given",  # 9.5: 👍/👎 on an answer
+    "example_approved",  # an admin turned a 👍 into a learned example
+    "feedback_dismissed",
+    "example_removed",
 )
 _ACTIONS_SQL = ", ".join(f"'{action}'" for action in AUDIT_ACTIONS)
 APP_STATEMENT_TIMEOUT = "5s"  # these are small queries: anything slower is a bug
@@ -410,6 +414,50 @@ TABLES = (
         last_hit_at timestamptz,
         UNIQUE NULLS NOT DISTINCT (connection_id, schema_tag, norm_question)
     )
+    """,
+    # --- Feedback (9.5): 👍/👎 on an answer, one per turn and user, and the examples admins
+    # approve from them. The question and SQL stay in `turns`; a learned example copies them (it
+    # outlives the conversation). `words`: the question as stemmed words, for full-text search.
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.feedback (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        conversation_id uuid NOT NULL,
+        n integer NOT NULL,
+        user_id uuid NOT NULL REFERENCES {SCHEMA}.users (id) ON DELETE CASCADE,
+        workspace_id uuid NOT NULL REFERENCES {SCHEMA}.workspaces (id) ON DELETE CASCADE,
+        connection_id uuid REFERENCES {SCHEMA}.connections (id) ON DELETE CASCADE,
+        rating smallint NOT NULL CHECK (rating IN (-1, 1)),
+        comment text CHECK (char_length(comment) <= 500),
+        status text NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'approved', 'dismissed')),
+        reviewed_by uuid REFERENCES {SCHEMA}.users (id) ON DELETE SET NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        FOREIGN KEY (conversation_id, n) REFERENCES {SCHEMA}.turns (conversation_id, n)
+            ON DELETE CASCADE,
+        UNIQUE (conversation_id, n, user_id)
+    )
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS feedback_for_review
+        ON {SCHEMA}.feedback (workspace_id, created_at DESC)
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.learned_examples (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        workspace_id uuid NOT NULL REFERENCES {SCHEMA}.workspaces (id) ON DELETE CASCADE,
+        connection_id uuid REFERENCES {SCHEMA}.connections (id) ON DELETE CASCADE,
+        question text NOT NULL CHECK (char_length(question) <= 2000),
+        sql text NOT NULL,
+        tables text[] NOT NULL DEFAULT '{{}}',
+        words tsvector GENERATED ALWAYS AS (to_tsvector('english', question)) STORED,
+        approved_by uuid REFERENCES {SCHEMA}.users (id) ON DELETE SET NULL,
+        feedback_id uuid REFERENCES {SCHEMA}.feedback (id) ON DELETE SET NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE NULLS NOT DISTINCT (workspace_id, connection_id, question)
+    )
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS learned_examples_words
+        ON {SCHEMA}.learned_examples USING gin (words)
     """,
     # Only each link's token hash, like refresh tokens: a database leak gives no working link.
     f"""

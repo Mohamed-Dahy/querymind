@@ -40,6 +40,7 @@ from querymind.api.evals import EvalsData, create_evals
 from querymind.api.evals import router as evals_router
 from querymind.api.explorer import ExplorerData, create_explorer
 from querymind.api.explorer import router as explorer_router
+from querymind.api.feedback import router as feedback_router
 from querymind.api.llm_keys import router as llm_keys_router
 from querymind.api.members import router as members_router
 from querymind.api.onboarding import router as onboarding_router
@@ -51,7 +52,7 @@ from querymind.api.schemas import ErrorResponse
 from querymind.api.table_access import router as table_access_router
 from querymind.api.watches import router as watches_router
 from querymind.auth.tokens import TokenService
-from querymind.cache.answer_cache import PostgresAnswerCache
+from querymind.cache.answer_cache import AnswerCache, PostgresAnswerCache
 from querymind.config import get_settings
 from querymind.db.connection import AppPool
 from querymind.llm import (
@@ -72,6 +73,7 @@ from querymind.store.audit import AuditStore
 from querymind.store.connections import ConnectionStore
 from querymind.store.conversations import ConversationStore, create_store, load_history
 from querymind.store.email_checks import EmailCheckStore
+from querymind.store.feedback import FeedbackStore
 from querymind.store.llm_keys import LLMKeyStore
 from querymind.store.members import MemberStore
 from querymind.store.onboarding import OnboardingStore
@@ -105,6 +107,8 @@ def create_app(
     email_checks: EmailCheckStore | None = None,
     mailer: Mailer | None = None,
     tracer: Tracer | None = None,
+    feedback: FeedbackStore | None = None,
+    answer_cache: AnswerCache | None = None,
     allow_private_databases: bool = False,
 ) -> FastAPI:
     """Build the app. Pass `pipeline` (and the others) in tests; leave `pipeline` out to build the
@@ -139,6 +143,8 @@ def create_app(
             app.state.mailer = mailer
             app.state.allow_private_databases = allow_private_databases
             app.state.tracer = tracer or NoTracer()  # 9.1: tests trace only with a fake
+            app.state.feedback = feedback  # 9.5
+            app.state.answer_cache = answer_cache  # 9.2: what a 👎 clears
         else:
             configure_logging()
             settings = get_settings()  # raises ConfigError → the server refuses to start
@@ -179,9 +185,11 @@ def create_app(
             app.state.store = create_store(settings, connect=app_db)
             app.state.explorer = create_explorer(settings)
             app.state.evals = create_evals(settings)
-            answer_cache = PostgresAnswerCache(settings, connect=app_db)  # 9.2
+            cache = PostgresAnswerCache(settings, connect=app_db)  # 9.2
+            app.state.answer_cache = cache
+            app.state.feedback = FeedbackStore(settings, connect=app_db)  # 9.5
             app.state.pipeline = Pipeline(
-                answer_cache=answer_cache,  # the demo's part: shared, with embeddings
+                answer_cache=cache,  # the demo's part: shared, with embeddings
                 llm=create_llm_provider(settings),
                 small_llm=create_small_llm_provider(settings),  # 9.3: None = no routing
                 settings=settings,
@@ -206,7 +214,7 @@ def create_app(
                 ),
                 dictionaries=app.state.onboarding,
                 app_connect=app_db,
-                answer_cache=answer_cache,
+                answer_cache=cache,
             )
             app.state.onboarder = Onboarder(
                 app.state.onboarding,
@@ -270,6 +278,7 @@ def create_app(
     app.include_router(boards_router)  # 7.3
     app.include_router(auth_router)
     app.include_router(email_check_router)  # 8.3
+    app.include_router(feedback_router)  # 9.5
     app.include_router(admin_router)
     app.include_router(llm_keys_router)
     app.include_router(connections_router)

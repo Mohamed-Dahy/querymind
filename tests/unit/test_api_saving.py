@@ -142,6 +142,7 @@ def test_the_stream_has_saved_before_it_sends_the_answer() -> None:
         None,  # table access: none (every table)
         None,  # row scopes: none (every row)
         NoTracer(),  # 9.1: tracing off
+        None,  # 9.5: no feedback store (YAML examples only)
     )
 
     for event in events:
@@ -210,6 +211,7 @@ def test_a_stopped_run_isnt_saved() -> None:
         None,  # table access: none (every table)
         None,  # row scopes: none (every row)
         NoTracer(),  # 9.1: tracing off
+        None,  # 9.5: no feedback store (YAML examples only)
     )
 
     next(events)

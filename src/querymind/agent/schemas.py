@@ -4,7 +4,9 @@ The `Field(description=...)` texts are sent to the LLM as part of the JSON schem
 work like extra instructions for each field.
 """
 
+from datetime import datetime
 from typing import Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -292,3 +294,21 @@ class FewShotExample(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9_]+$")
     question: str = Field(min_length=1)
     sql: str = Field(min_length=1)
+
+
+class LearnedExample(BaseModel):
+    """9.5: an approved question with its SQL (store/feedback.py), shown to the LLM as a solved
+    example of its workspace and database."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    connection_id: UUID | None
+    question: str
+    sql: str
+    tables: list[str]
+    created_at: datetime
+
+    def as_few_shot(self) -> FewShotExample:
+        """The shape the prompts use (agent/prompts/sql_generation.py)."""
+        return FewShotExample(id=f"learned_{self.id.hex}", question=self.question, sql=self.sql)

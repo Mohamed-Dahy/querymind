@@ -27,6 +27,7 @@ from querymind.store.audit import AuditStore
 from querymind.store.connections import ConnectionStore
 from querymind.store.conversations import ConversationStore, Owner
 from querymind.store.errors import AccountsUnavailableError, StoreUnavailableError
+from querymind.store.feedback import FeedbackStore
 from querymind.store.llm_keys import LLMKeyStore
 from querymind.store.members import MemberStore
 from querymind.store.row_scope import RowScopeStore
@@ -302,6 +303,13 @@ def get_llm_keys(request: Request) -> LLMKeyStore:
     if keys is None:
         raise StoreUnavailableError("Saved keys aren't available on this server.")
     return keys
+
+
+def get_feedback_store(request: Request) -> FeedbackStore | None:
+    """The feedback store (9.5), or None (tests, a server without app storage): questions then
+    get the YAML examples only."""
+    feedback: FeedbackStore | None = getattr(request.app.state, "feedback", None)
+    return feedback
 
 
 def get_tracer(request: Request) -> Tracer:

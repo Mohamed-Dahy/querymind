@@ -57,6 +57,8 @@ from querymind.store.errors import (
     EmailCheckInvalidError,
     EmailCheckLimitError,
     EmailOffError,
+    FeedbackNotFoundError,
+    FeedbackStateError,
     LastAdminError,
     MemberNotFoundError,
     OnboardingRunningError,
@@ -77,6 +79,8 @@ ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     UnsafeSqlError: (422, "unsafe_sql"),
     QueryTimeoutError: (504, "query_timeout"),
     QueryTooHeavyError: (422, "query_too_heavy"),  # before its parent, below
+    FeedbackNotFoundError: (404, "feedback_not_found"),  # 9.5
+    FeedbackStateError: (409, "feedback_not_approvable"),
     QueryExecutionError: (502, "query_failed"),
     DatabaseUnavailableError: (503, "db_unavailable"),
     LLMRateLimitError: (429, "llm_rate_limited"),

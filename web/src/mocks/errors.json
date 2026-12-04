@@ -204,5 +204,13 @@
   "email_failed": {
     "status": 502,
     "message": "Email not sent: SMTPServerDisconnected"
+  },
+  "feedback_not_found": {
+    "status": 404,
+    "message": "No such rating in this workspace."
+  },
+  "feedback_not_approvable": {
+    "status": 409,
+    "message": "Only an answer marked good can become an example."
   }
 }

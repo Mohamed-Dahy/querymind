@@ -57,6 +57,10 @@ Action = Literal[
     "watch_deleted",
     "watch_ran",  # one line per scheduled run (CLAUDE.md §8.7)
     "email_checked",  # 8.3
+    "feedback_given",  # 9.5
+    "example_approved",
+    "feedback_dismissed",
+    "example_removed",
 ]
 
 _COLUMNS = """

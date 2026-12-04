@@ -50,7 +50,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import AbstractContextManager, closing, nullcontext
 from typing import Any, cast
 from uuid import UUID
@@ -68,6 +68,7 @@ from querymind.agent.schemas import (
     AnswerSource,
     AskResult,
     ClarificationRequest,
+    LearnedExample,
     LLMUsage,
     Refusal,
     SqlAttempt,
@@ -111,6 +112,9 @@ from querymind.semantic.index import (
 from querymind.semantic.loader import check_against, load_semantic_layers
 from querymind.semantic.models import SemanticLayer, answer_sources
 from querymind.semantic.retrieval import SchemaCatalog, SchemaRetriever
+
+# 9.5: (question, how many) → the asker's workspace's learned examples for this database.
+LearnedExamples = Callable[[str, int], Sequence[LearnedExample]]
 
 logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("querymind.audit")
@@ -217,6 +221,7 @@ class Pipeline:
         row_scope: RowScope = None,
         change: ChangeRequest | None = None,
         trace: RunTrace | None = None,
+        learned_examples: LearnedExamples | None = None,
     ) -> AgentReply:
         """Answer one question, or ask back when it's ambiguous, or refuse a change request.
 
@@ -245,6 +250,9 @@ class Pipeline:
         `trace` (9.1): every LLM call of the run becomes a generation in it (llm/tracing.py). The
         caller started it and ends it; None = not traced.
 
+        `learned_examples` (9.5): (question, how many) → the asker's workspace's approved examples
+        for this database. The pipeline is shared by workspaces, so the caller binds the workspace.
+
         Raises:
             ValueError: the question is empty.
             NoPermittedTablesError: `allowed_tables` leaves no table of this database.
@@ -263,6 +271,7 @@ class Pipeline:
             row_scope=row_scope,
             change=change,
             trace=trace,
+            learned_examples=learned_examples,
         )
         with closing(run) as events:
             for event in events:
@@ -282,6 +291,7 @@ class Pipeline:
         row_scope: RowScope = None,
         change: ChangeRequest | None = None,
         trace: RunTrace | None = None,
+        learned_examples: LearnedExamples | None = None,
     ) -> Generator[AgentEvent | Finished]:
         """The same run as `ask()`, reporting as it goes. The last item is `Finished(reply)`.
 
@@ -316,6 +326,7 @@ class Pipeline:
                     llm=MeteredLLM(llm, meter, trace=trace),  # 9.1: each call traced
                     llm_small=MeteredLLM(small, meter, trace=trace) if small else None,
                     find_cached=self._find_cached if self._answer_cache else None,
+                    find_examples=learned_examples,
                     settings=self._settings,
                     connect=self._connect,
                     # 7.2: a breakdown's answer is its own sentence, not an LLM summary.

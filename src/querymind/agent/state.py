@@ -20,7 +20,7 @@ only set to None). Check "is there a result?" with `state.get("result") is not N
 """
 
 import operator
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Annotated, TypedDict
 
@@ -34,6 +34,7 @@ from querymind.agent.schemas import (
     Clarification,
     ConfidenceLevel,
     FewShotExample,
+    LearnedExample,
     SanityWarning,
     SqlAttempt,
     SqlDraft,
@@ -177,6 +178,9 @@ class AgentContext:
     llm_small: LLMProvider | None = None
     # 9.2: question → an earlier answer's SQL to reuse, or None (no cache: tests, evals).
     find_cached: Callable[[str], CachedAnswer | None] | None = None
+    # 9.5: (question, how many) → this workspace's learned examples for this database, best
+    # first. None: only the YAML examples (tests, evals, a server without feedback).
+    find_examples: Callable[[str, int], Sequence[LearnedExample]] | None = None
 
     def llm_for(self, step: str, *, easy: bool = False) -> LLMProvider:
         """The run's LLM for one agent step (9.1: its calls are named after `step` in the trace).

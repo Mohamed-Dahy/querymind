@@ -11,8 +11,9 @@ from fastapi.sse import EventSourceResponse
 
 from querymind import __version__
 from querymind.agent.events import AgentEvent, Finished
-from querymind.agent.pipeline import Pipeline
+from querymind.agent.pipeline import LearnedExamples, Pipeline
 from querymind.agent.registry import OwnKeyRequiredError, PipelineRegistry
+from querymind.agent.schemas import LearnedExample
 from querymind.api import audit_trail
 from querymind.api.deps import (
     AnswersQuestions,
@@ -22,6 +23,7 @@ from querymind.api.deps import (
     TableAccess,
     allowed_tables,
     get_audit,
+    get_feedback_store,
     get_pipeline,
     get_pipelines,
     get_store,
@@ -57,6 +59,7 @@ from querymind.llm.workspace import WorkspaceLLMs
 from querymind.store.audit import AuditEntry, AuditStore
 from querymind.store.conversations import ConversationStore, Owner
 from querymind.store.errors import ConversationOtherDatabaseError, StoreError, StoreUnavailableError
+from querymind.store.feedback import FeedbackStore
 
 logger = logging.getLogger(__name__)
 
@@ -185,10 +188,25 @@ def _start_trace(
     )
 
 
-def _traced(trace: RunTrace | None) -> dict[str, Any]:
-    """The run's `trace` argument, only when there is a trace: as with `change`, only the real
-    Pipeline takes it, and tracing is off wherever a test's fake pipeline answers."""
-    return {"trace": trace} if trace is not None else {}
+def _optional(**arguments: object) -> dict[str, object]:
+    """The run's optional arguments that are set (9.1 `trace`, 9.5 `learned_examples`): as with
+    `change`, only the real Pipeline takes them, and they're None wherever a test's fake
+    pipeline answers (no tracer, no feedback store)."""
+    return {name: value for name, value in arguments.items() if value is not None}
+
+
+def _learned(
+    feedback: FeedbackStore | None, user: AuthUser, database: UUID | None
+) -> LearnedExamples | None:
+    """9.5: (question, how many) → this workspace's learned examples for this database. Bound
+    here: the pipeline is shared by every workspace, the asker's workspace is known only here."""
+    if feedback is None:
+        return None
+
+    def find(question: str, limit: int) -> list[LearnedExample]:
+        return feedback.examples_for(user.workspace_id, database, question, limit=limit)
+
+    return find
 
 
 def _with_trace(
@@ -242,6 +260,7 @@ def ask(
     access: TableAccess,
     scopes: RowScopes,
     tracer: Annotated[Tracer, Depends(get_tracer)],
+    feedback: Annotated[FeedbackStore | None, Depends(get_feedback_store)],
 ) -> AskResponse | ClarificationResponse | RefusalResponse:
     """Answer a question about the data: the answer, the SQL that ran, and the rows.
 
@@ -272,7 +291,7 @@ def ask(
             allowed_tables=allowed_tables(access, user, database),  # 5.2
             mask_pii=masks_pii(user),  # 5.4
             row_scope=row_scope_of(scopes, user),  # 5.3
-            **_traced(trace),
+            **_optional(trace=trace, learned_examples=_learned(feedback, user, database)),
         )
     except Exception as exc:
         _end_trace_on_error(trace, exc)
@@ -331,6 +350,7 @@ def ask_stream(
     access: TableAccess,
     scopes: RowScopes,
     tracer: Annotated[Tracer, Depends(get_tracer)],
+    feedback: Annotated[FeedbackStore | None, Depends(get_feedback_store)],
 ) -> Generator[StreamEvent]:
     """The same as `POST /ask`, reporting each step as it happens (Server-Sent Events).
 
@@ -354,6 +374,7 @@ def ask_stream(
         scopes,
         change=None,
         tracer=tracer,
+        feedback=feedback,
     )
 
 
@@ -383,6 +404,7 @@ def ask_change_stream(
     access: TableAccess,
     scopes: RowScopes,
     tracer: Annotated[Tracer, Depends(get_tracer)],
+    feedback: Annotated[FeedbackStore | None, Depends(get_feedback_store)],
 ) -> Generator[StreamEvent]:
     """ "Why did it change?" (7.2): a follow-up that splits an earlier answer's change between two
     periods by 2-3 dimensions, streamed like `POST /ask/stream`.
@@ -406,6 +428,7 @@ def ask_change_stream(
         scopes,
         change=request.change,
         tracer=tracer,
+        feedback=feedback,
     )
 
 
@@ -423,6 +446,7 @@ def _stream_answer(
     *,
     change: ChangeRequest | None,
     tracer: Tracer,
+    feedback: FeedbackStore | None = None,
 ) -> Generator[StreamEvent]:
     """The body of both streaming routes: run, save, audit, reply; errors as an error event."""
     started = time.perf_counter()
@@ -442,7 +466,7 @@ def _stream_answer(
         # an ordinary question's call is the same as before 7.2).
         extra: dict[str, Any] = {"change": change} if change is not None else {}
         trace = _start_trace(tracer, request.question, user, conversation_id, database, llm)
-        extra |= _traced(trace)
+        extra |= _optional(trace=trace, learned_examples=_learned(feedback, user, database))
         run = chosen.stream(
             request.question,
             conversation_id=str(conversation_id),
