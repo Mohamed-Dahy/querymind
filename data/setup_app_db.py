@@ -397,7 +397,8 @@ TABLES = (
     # connection_id NULL = the demo database, shared; else one saved database's (and so one
     # workspace's): deleting it deletes its entries. NULLS NOT DISTINCT: the demo's NULL counts
     # as one value, so one entry per question there too.
-    "CREATE EXTENSION IF NOT EXISTS vector",
+    # In `public` (where seed_northwind.py puts it too): the cache names it `public.vector`.
+    "CREATE EXTENSION IF NOT EXISTS vector SCHEMA public",
     f"""
     CREATE TABLE IF NOT EXISTS {SCHEMA}.answer_cache (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -505,6 +506,10 @@ def set_up(conn: psycopg.Connection, *, db_name: str, user: str, password: str) 
         sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(database, role),
         sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(schema),
         sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(schema, role),
+        # pgvector's type and operator live in `public` (9.2's cache uses them by their full
+        # name). USAGE only lets the role find names there: it is granted no table in it, so
+        # Northwind's data stays out of reach. Its search_path still leaves `public` out.
+        sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role),
         # Start clean, then grant exactly this: rows only, so no DROP, ALTER or TRUNCATE.
         sql.SQL("REVOKE ALL ON {} FROM {}").format(tables, role),
         sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON {} TO {}").format(tables, role),

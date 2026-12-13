@@ -148,7 +148,11 @@ def test_writes_fail_even_without_the_validator(
 
 # --- The query cost check (9.4), with the real planner -------------------------------------------
 
-CROSS_JOIN_TOTAL = "SELECT count(*) FROM orders, order_details AS a, order_details AS b"
+# Four tables crossed (830 x 2,155^3, about 8 trillion rows): far above QUERY_COST_MAX whatever the
+# plan. Three were too close to the line: a parallel plan divides the estimate by about 2.4.
+CROSS_JOIN_TOTAL = (
+    "SELECT count(*) FROM orders, order_details AS a, order_details AS b, order_details AS c"
+)
 
 
 def test_a_cross_join_counted_in_full_is_refused_before_it_runs(

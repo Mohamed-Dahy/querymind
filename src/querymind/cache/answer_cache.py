@@ -353,7 +353,7 @@ class PostgresAnswerCache:
                     INSERT INTO querymind_app.answer_cache
                         (connection_id, schema_tag, question, norm_question, sql, tables,
                          embedding, source_cost_usd)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s::vector, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s::public.vector, %s)
                     ON CONFLICT (connection_id, schema_tag, norm_question)
                     DO UPDATE SET question = EXCLUDED.question, sql = EXCLUDED.sql,
                         tables = EXCLUDED.tables, embedding = EXCLUDED.embedding,
@@ -417,12 +417,15 @@ class PostgresAnswerCache:
             FROM querymind_app.answer_cache WHERE {same_scope} AND norm_question = %(norm)s
         """
         # `<=>` is pgvector's cosine distance: 0 = the same direction, so similarity = 1 - it.
+        # pgvector lives in `public`, which the app role's search_path leaves out on purpose
+        # (only its own schema), so its type and operator are named in full.
         similar = f"""
             SELECT id, question, sql, tables,
-                   1 - (embedding <=> %(vector)s::vector) AS similarity, source_cost_usd
+                   1 - (embedding OPERATOR(public.<=>) %(vector)s::public.vector) AS similarity,
+                   source_cost_usd
             FROM querymind_app.answer_cache
             WHERE {same_scope} AND embedding IS NOT NULL
-            ORDER BY embedding <=> %(vector)s::vector LIMIT %(limit)s
+            ORDER BY embedding OPERATOR(public.<=>) %(vector)s::public.vector LIMIT %(limit)s
         """
         query = exact if embedding is None else f"({exact}) UNION ALL ({similar})"
         with self._connect(self._settings) as conn, conn.cursor(row_factory=dict_row) as cursor:

@@ -145,7 +145,8 @@ class Settings(BaseSettings):
     # 9.4: the planner's estimate (EXPLAIN, in its own units) is checked before each query runs.
     # Above `query_cost_warn` the answer says it may be slow; above `query_cost_max` the query is
     # refused and repaired. Users' own databases only warn (agent/registry.py: their units differ).
-    # Northwind's answers cost under 1,000; a 3-table cross join counted in full, about 30 million.
+    # Northwind's answers cost under 1,000. A cross join of 3 big tables counted in full lands near
+    # the refusal line (parallel plans estimate lower); 4 are far above it.
     query_cost_check: bool = True
     query_cost_warn: float = Field(default=100_000, gt=0)
     query_cost_max: float | None = Field(default=10_000_000, gt=0)
