@@ -13,6 +13,8 @@ Safety layers applied here, on top of the validator (CLAUDE.md §8.1 and §8.3):
   - the planner's estimate is checked first (9.4, db/query_cost.py): a far too heavy query is
     refused before it runs, a heavy one is flagged for a warning;
   - a server-side cursor sends at most `max_rows + 1` rows over the network, whatever the SQL;
+  - those rows may add up to at most `max_bytes` (audit QM-01): the database counts them and stops
+    before sending the row that would go past it, so no query can fill the API's memory;
   - psycopg errors become our own QueryError types with short, user-safe messages.
 """
 
@@ -27,7 +29,13 @@ import psycopg
 from psycopg import errors, sql
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from querymind.db.errors import QueryExecutionError, QueryTimeoutError, QueryTooHeavyError
+from querymind.config import DEFAULT_MAX_RESULT_BYTES
+from querymind.db.errors import (
+    QueryExecutionError,
+    QueryTimeoutError,
+    QueryTooHeavyError,
+    ResultTooLargeError,
+)
 from querymind.db.query_cost import CostLimits, QueryCost, explain, judge
 from querymind.safety.row_scope import SCOPE_SETTING, RowScope, scope_value
 from querymind.safety.sql_validator import ValidatedQuery
@@ -51,6 +59,12 @@ _KIND_OF_OID: dict[int, ColumnKind] = {
     1114: "datetime",  # timestamp
     1184: "datetime",  # timestamptz
 }
+
+
+# QM-01: the size check's extra last column (dropped before the rows are returned), and the words
+# its error carries, so it can be told apart from any other database error.
+_SIZE_COLUMN = "querymind_size_check"
+_SIZE_MARKER = "querymind_result_too_large"
 
 
 def kind_of(type_oid: int) -> ColumnKind:
@@ -90,17 +104,20 @@ def execute_query(
     timeout_seconds: int,
     row_scope: RowScope = None,
     cost_limits: CostLimits | None = None,
+    max_bytes: int = DEFAULT_MAX_RESULT_BYTES,
 ) -> QueryResult:
     """Run `query` on `conn` (a read-only connection) and return its rows as JSON-safe values.
 
     `row_scope` (5.3): the rows this user may see, for the database's row-level security; None =
     every row (evals, scripts, an admin). The API always passes the user's own.
     `cost_limits` (9.4): check the planner's estimate first; None = no check (scripts, tests).
+    `max_bytes` (QM-01): the most bytes the rows may add up to; always checked.
 
     Raises:
         TypeError: `query` is not a ValidatedQuery (e.g. a plain SQL string).
         QueryTooHeavyError: the estimate is above `cost_limits.refuse_above`; nothing ran.
         QueryTimeoutError: it ran longer than `timeout_seconds`.
+        ResultTooLargeError: the rows add up to more than `max_bytes`.
         QueryExecutionError: Postgres reported any other error.
     """
     # mypy already rejects a plain string; this also catches it at runtime (e.g. untyped code).
@@ -131,10 +148,12 @@ def execute_query(
             # A *named* cursor lives on the server (DECLARE ... CURSOR): rows only cross the
             # network when we fetch them, so we never receive more than max_rows + 1.
             with conn.cursor(name="querymind_result") as cursor:
-                cursor.execute(query.sql)
+                cursor.execute(size_checked(query, max_bytes))
                 raw_rows = cursor.fetchmany(query.max_rows + 1)
-                columns = [column.name for column in cursor.description or []]
-                kinds = [kind_of(column.type_code) for column in cursor.description or []]
+                # The last column is the size check's (always NULL here): not part of the answer.
+                described = (cursor.description or [])[:-1]
+                columns = [column.name for column in described]
+                kinds = [kind_of(column.type_code) for column in described]
     except QueryTooHeavyError:
         logger.warning(
             "query refused as too heavy",
@@ -148,13 +167,18 @@ def execute_query(
         ) from exc
     except psycopg.Error as exc:
         detail = _postgres_message(exc)
+        if isinstance(exc, errors.InvalidTextRepresentation) and _SIZE_MARKER in detail:
+            logger.warning(
+                "query result too large", extra={"sql": query.sql, "max_bytes": max_bytes}
+            )
+            raise _too_large(max_bytes) from exc
         logger.warning("query failed", extra={"sql": query.sql, "detail": detail})
         raise QueryExecutionError(
             f"The database could not run the query: {detail}", detail=detail
         ) from exc
 
     truncated = len(raw_rows) > query.max_rows
-    rows = [[to_json_value(value) for value in row] for row in raw_rows[: query.max_rows]]
+    rows = [[to_json_value(value) for value in row[:-1]] for row in raw_rows[: query.max_rows]]
     duration_ms = round((time.perf_counter() - started) * 1000)
     logger.info(
         "query executed",
@@ -178,6 +202,32 @@ def execute_query(
     )
 
 
+def size_checked(query: ValidatedQuery, max_bytes: int) -> sql.Composed:
+    """`query` wrapped so the database itself refuses to send more than `max_bytes` (QM-01).
+
+    Each row's text form (what Postgres sends) is measured, and a running total kept in the
+    result's own order. The row that takes the total past `max_bytes` makes the database raise
+    an error instead of sending it: a cast of words to a number, the only way plain SQL can
+    raise, which must depend on the row (a constant one would fail when the query is planned).
+    So no huge value, and no pile of rows, ever reaches this process.
+
+    The validator always adds a LIMIT, so the inner query's ORDER BY and row cap stay as they
+    were. The newlines keep the closing bracket out of any comment (the validator drops those).
+    """
+    return sql.SQL(
+        "SELECT q.*, CASE WHEN sum(octet_length(ROW(q.*)::text)) OVER running > {limit}"
+        " THEN ({marker} || sum(octet_length(ROW(q.*)::text)) OVER running)::bigint"
+        " END AS {column}\n"
+        "FROM (\n{inner}\n) AS q\n"
+        "WINDOW running AS (ROWS UNBOUNDED PRECEDING)"
+    ).format(
+        limit=sql.Literal(max_bytes),
+        marker=sql.Literal(f"{_SIZE_MARKER} "),
+        column=sql.Identifier(_SIZE_COLUMN),
+        inner=sql.SQL(query.sql),  # the validated SQL, unchanged
+    )
+
+
 def _estimate(conn: psycopg.Connection, query: ValidatedQuery) -> QueryCost | None:
     """The planner's estimate, or None if its reply can't be read (then the query runs unchecked,
     still under the timeout: an odd EXPLAIN mustn't block every answer). Database errors are
@@ -197,6 +247,15 @@ def _too_heavy(cost: QueryCost) -> QueryTooHeavyError:
         detail=f"The planner estimates a cost of {cost.total_cost:,.0f} and {rows} result rows, "
         "far above the limit: probably a missing join condition (a cross join). Join every table "
         "on its key, filter, or aggregate before returning rows.",
+    )
+
+
+def _too_large(max_bytes: int) -> ResultTooLargeError:
+    """The refusal: a message for people, and a detail that tells the LLM how to fix it."""
+    return ResultTooLargeError(
+        f"The result was too large to send (over {max_bytes / 1_000_000:g} MB), so it was stopped.",
+        detail=f"The rows add up to more than {max_bytes:,} bytes. Return fewer or shorter "
+        "columns, or aggregate (GROUP BY, count, sum) instead of listing long values.",
     )
 
 

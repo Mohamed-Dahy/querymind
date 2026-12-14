@@ -564,7 +564,8 @@
               "db_error",
               "timeout",
               "suspicious",
-              "too_heavy"
+              "too_heavy",
+              "too_large"
             ],
             "title": "Kind",
             "type": "string"
@@ -2454,7 +2455,8 @@
               "db_error",
               "timeout",
               "suspicious",
-              "too_heavy"
+              "too_heavy",
+              "too_large"
             ],
             "title": "Kind",
             "type": "string"

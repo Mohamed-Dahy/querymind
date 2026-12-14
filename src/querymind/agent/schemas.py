@@ -126,7 +126,8 @@ class SqlAttempt(BaseModel):
     sql: str  # the validated SQL if it passed the validator, else the LLM's draft
     # "suspicious" = it ran, but the result looked wrong (an empty result, duplicate rows).
     # "too_heavy" (9.4) = refused before running: the planner's estimate was far too high.
-    error_kind: Literal["unsafe", "db_error", "timeout", "suspicious", "too_heavy"]
+    # "too_large" (audit QM-01) = it ran, but its rows added up to more than MAX_RESULT_BYTES.
+    error_kind: Literal["unsafe", "db_error", "timeout", "suspicious", "too_heavy", "too_large"]
     message: str  # for people: what the API would show
     detail: str  # for the LLM: the validator's reason, or Postgres's own short message
 

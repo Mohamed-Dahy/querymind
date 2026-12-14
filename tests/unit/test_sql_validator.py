@@ -11,6 +11,7 @@ import sqlglot
 
 from querymind.safety.errors import UnsafeSqlError
 from querymind.safety.sql_validator import (
+    MAX_PAD_LENGTH,
     MAX_SQL_CHARS,
     ValidatedQuery,
     tables_read,
@@ -285,6 +286,42 @@ def test_schema_qualified_functions_rejected(sql: str, function: str) -> None:
     with pytest.raises(UnsafeSqlError, match="call functions without a schema") as info:
         validate(sql)
     assert info.value.reason.startswith(f"Function {function} ")
+
+
+# --- Check 5b: lpad / rpad lengths (audit QM-01, defence in depth) --------------------------
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT lpad(CAST(order_id AS TEXT), 8, '0') FROM orders",  # zero-padded codes
+        "SELECT rpad(company_name, 40) FROM customers",
+        f"SELECT lpad('', {MAX_PAD_LENGTH}, '-')",  # the limit itself
+    ],
+)
+def test_short_pads_pass(sql: str) -> None:
+    validate(sql)
+
+
+@pytest.mark.parametrize(
+    ("sql", "function"),
+    [
+        ("SELECT lpad('', 1000000000, 'x')", "lpad"),  # 1 GB from nothing
+        (f"SELECT rpad(company_name, {MAX_PAD_LENGTH + 1}) FROM customers", "rpad"),
+        ("SELECT * FROM orders WHERE ship_city = lpad('', 99999999, 'x')", "lpad"),  # in WHERE
+        ("SELECT lpad(lpad('', 5, 'x'), 50000, 'y')", "lpad"),  # the outer one, nested
+        # A length the validator can't know is refused, whatever it would come to.
+        ("SELECT lpad('', 5000 + 5000 + 1, 'x')", "lpad"),
+        ("SELECT lpad('', employee_id * 100000, 'x') FROM employees", "lpad"),
+        ("SELECT lpad('', CAST(1e9 AS INT), 'x')", "lpad"),
+        ("SELECT lpad('', '1000000000', 'x')", "lpad"),  # a string Postgres turns into a number
+        ("SELECT lpad('', 1e9, 'x')", "lpad"),
+        ("SELECT lpad('', -5, 'x')", "lpad"),
+        ("SELECT rpad('', (SELECT count(*) FROM orders) * 1000000)", "rpad"),
+    ],
+)
+def test_long_or_unknown_pads_rejected(sql: str, function: str) -> None:
+    assert_rejected(sql, f"{function} needs a length written as a whole number up to 10,000")
 
 
 # --- Check 6: row limit --------------------------------------------------------------------

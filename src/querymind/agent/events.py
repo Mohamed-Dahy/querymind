@@ -86,7 +86,8 @@ class AttemptFailedEvent(_Event):
 
     type: Literal["attempt_failed"] = "attempt_failed"
     attempt: int
-    kind: Literal["unsafe", "db_error", "timeout", "suspicious", "too_heavy"]  # too_heavy: 9.4
+    # too_heavy: 9.4; too_large: audit QM-01
+    kind: Literal["unsafe", "db_error", "timeout", "suspicious", "too_heavy", "too_large"]
     message: str
 
 

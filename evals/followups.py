@@ -87,7 +87,12 @@ def history_of(
         query = validate_sql(
             turn.sql, allowed_tables=schema.table_names, max_rows=settings.max_rows
         )
-        result = execute_query(conn, query, timeout_seconds=settings.query_timeout_seconds)
+        result = execute_query(
+            conn,
+            query,
+            timeout_seconds=settings.query_timeout_seconds,
+            max_bytes=settings.max_result_bytes,  # as the agent would (QM-01)
+        )
         turns.append(
             Turn(
                 question=turn.question,

@@ -27,6 +27,7 @@ from querymind.db.errors import (
     RemoteLoginError,
     RemoteTlsError,
     RemoteUnreachableError,
+    ResultTooLargeError,
     UnsafeConnectionError,
     WritableLoginError,
 )
@@ -79,6 +80,7 @@ ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     UnsafeSqlError: (422, "unsafe_sql"),
     QueryTimeoutError: (504, "query_timeout"),
     QueryTooHeavyError: (422, "query_too_heavy"),  # before its parent, below
+    ResultTooLargeError: (422, "result_too_large"),  # QM-01, also before its parent
     FeedbackNotFoundError: (404, "feedback_not_found"),  # 9.5
     FeedbackStateError: (409, "feedback_not_approvable"),
     QueryExecutionError: (502, "query_failed"),

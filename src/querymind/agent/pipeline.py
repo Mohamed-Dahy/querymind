@@ -83,6 +83,7 @@ from querymind.db.errors import (
     QueryExecutionError,
     QueryTimeoutError,
     QueryTooHeavyError,
+    ResultTooLargeError,
 )
 from querymind.db.executor import QueryResult, execute_query
 from querymind.db.query_cost import cost_limits
@@ -440,6 +441,7 @@ class Pipeline:
                         timeout_seconds=self._settings.query_timeout_seconds,
                         row_scope=row_scope,
                         cost_limits=cost_limits(self._settings),  # 9.4, as for a question
+                        max_bytes=self._settings.max_result_bytes,  # QM-01, the same
                     )
                 )
         except Exception as exc:
@@ -998,6 +1000,8 @@ def _error_from(attempt: SqlAttempt) -> Exception:
         return UnsafeSqlError(attempt.message)
     if attempt.error_kind == "too_heavy":
         return QueryTooHeavyError(attempt.message, detail=attempt.detail)
+    if attempt.error_kind == "too_large":
+        return ResultTooLargeError(attempt.message, detail=attempt.detail)
     if attempt.error_kind == "db_error":
         return QueryExecutionError(attempt.message, detail=attempt.detail)
     if attempt.error_kind == "timeout":

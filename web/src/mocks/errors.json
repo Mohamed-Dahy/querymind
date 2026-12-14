@@ -19,6 +19,10 @@
     "status": 422,
     "message": "The query would take too much work on the database, so it wasn't run."
   },
+  "result_too_large": {
+    "status": 422,
+    "message": "The result was too large to send (over 5 MB), so it was stopped."
+  },
   "db_unavailable": {
     "status": 503,
     "message": "Could not connect to the database. Please try again later."

@@ -52,6 +52,7 @@ const BLAMED: Record<AttemptFailed['kind'], RailStepId> = {
   timeout: 'run',
   suspicious: 'check',
   too_heavy: 'run', // 9.4: refused by the planner's estimate, just before running
+  too_large: 'run', // QM-01: stopped while its rows were sent
 }
 
 function startingSteps(): Rail['steps'] {

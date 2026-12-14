@@ -84,7 +84,12 @@ from querymind.agent.schemas import (
 from querymind.agent.sql_generator import generate_sql, repair_sql
 from querymind.agent.state import AgentContext, AgentState, require
 from querymind.agent.summarizer import fallback_answer, summarize
-from querymind.db.errors import QueryExecutionError, QueryTimeoutError, QueryTooHeavyError
+from querymind.db.errors import (
+    QueryExecutionError,
+    QueryTimeoutError,
+    QueryTooHeavyError,
+    ResultTooLargeError,
+)
 from querymind.db.executor import execute_query
 from querymind.db.query_cost import cost_limits
 from querymind.db.schema import estimate_tokens
@@ -320,6 +325,7 @@ def _run_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
                     timeout_seconds=settings.query_timeout_seconds,
                     row_scope=runtime.context.row_scope,  # 5.3: the database filters the rows
                     cost_limits=cost_limits(settings),  # 9.4: refuse a far too heavy query
+                    max_bytes=settings.max_result_bytes,  # QM-01: stop a huge result
                 )
             )
     except FIXABLE_ERRORS as exc:
@@ -472,6 +478,8 @@ def failed_attempt(sql: str, exc: Exception) -> SqlAttempt:
         return SqlAttempt(sql=sql, error_kind="unsafe", message=exc.reason, detail=exc.reason)
     if isinstance(exc, QueryTooHeavyError):  # before its parent, QueryExecutionError
         return SqlAttempt(sql=sql, error_kind="too_heavy", message=str(exc), detail=exc.detail)
+    if isinstance(exc, ResultTooLargeError):  # QM-01, also before its parent
+        return SqlAttempt(sql=sql, error_kind="too_large", message=str(exc), detail=exc.detail)
     if isinstance(exc, QueryExecutionError):
         return SqlAttempt(sql=sql, error_kind="db_error", message=str(exc), detail=exc.detail)
     return SqlAttempt(sql=sql, error_kind="timeout", message=str(exc), detail=str(exc))

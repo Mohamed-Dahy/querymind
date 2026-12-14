@@ -19,6 +19,8 @@ ERROR_HINTS = {
     "suspicious": "It ran, but the result looks wrong:",
     "too_heavy": "It was not run: the database's planner expects far too much work. Check every "
     "join has its condition, and filter or aggregate earlier:",
+    "too_large": "It ran, but its result was too large to send. Return fewer or shorter columns, "
+    "or aggregate instead of listing rows:",
 }
 
 ATTEMPT_TEMPLATE = """\

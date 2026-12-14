@@ -5,10 +5,11 @@ join is covered by tests/integration/test_executor.py.
 """
 
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 import pytest
+from psycopg import sql
 from pydantic import SecretStr
 
 from querymind.agent.confidence import score_confidence
@@ -17,13 +18,20 @@ from querymind.agent.registry import database_settings
 from querymind.agent.sanity import check_result
 from querymind.agent.schemas import AnswerSummary, AskResult, SqlAttempt
 from querymind.api.schemas import AskResponse
-from querymind.config import Settings
+from querymind.config import DEFAULT_MAX_RESULT_BYTES, Settings
 from querymind.db.errors import QueryTooHeavyError
-from querymind.db.executor import QueryResult, execute_query
+from querymind.db.executor import QueryResult, execute_query, size_checked
 from querymind.db.query_cost import CostLimits, QueryCost, cost_limits, judge, parse_plan
 from querymind.safety.sql_validator import validate_sql
 
 LIMITS = CostLimits(warn_above=1_000, refuse_above=100_000)
+
+
+class Column(NamedTuple):
+    """One entry of `cursor.description`: what the executor reads of it."""
+
+    name: str
+    type_code: int
 
 
 def plan(total: float, rows: int = 10) -> list[dict[str, Any]]:
@@ -89,9 +97,12 @@ def test_users_own_databases_only_warn() -> None:
 
 
 class FakeCursor:
+    """The result cursor: logs the SQL it runs, and returns one row plus the size check's column
+    (QM-01), which the executor drops."""
+
     def __init__(self, log: list[str]) -> None:
         self.log = log
-        self.description: list[Any] = []
+        self.description = [Column("n", 20), Column("querymind_size_check", 20)]
 
     def __enter__(self) -> "FakeCursor":
         return self
@@ -99,11 +110,11 @@ class FakeCursor:
     def __exit__(self, *_: object) -> None:
         return None
 
-    def execute(self, query: str) -> None:
-        self.log.append(f"cursor: {query}")
+    def execute(self, query: sql.Composable) -> None:
+        self.log.append(f"cursor: {query.as_string(None)}")
 
     def fetchmany(self, _size: int) -> list[tuple[Any, ...]]:
-        return [(91,)]
+        return [(91, None)]
 
 
 class FakeConnection:
@@ -131,6 +142,8 @@ class FakeConnection:
 QUERY = validate_sql(
     "SELECT count(*) AS n FROM customers", allowed_tables={"customers"}, max_rows=1000
 )
+# What the result cursor runs: the query inside the size check (QM-01).
+RUN = f"cursor: {size_checked(QUERY, DEFAULT_MAX_RESULT_BYTES).as_string(None)}"
 
 
 def run(conn: FakeConnection, limits: CostLimits | None = LIMITS) -> QueryResult:
@@ -142,14 +155,14 @@ def test_explain_runs_after_the_row_scope_and_before_the_query() -> None:
     run(conn)
     explain = f"EXPLAIN (FORMAT JSON) {QUERY.sql}"
     assert conn.log.index(explain) > conn.log.index("SELECT set_config(%s, %s, true)")
-    assert conn.log.index(explain) < conn.log.index(f"cursor: {QUERY.sql}")
+    assert conn.log.index(explain) < conn.log.index(RUN)
 
 
 def test_a_too_heavy_query_never_runs() -> None:
     conn = FakeConnection(plan(5_000_000, rows=10**9))
     with pytest.raises(QueryTooHeavyError) as caught:
         run(conn)
-    assert f"cursor: {QUERY.sql}" not in conn.log
+    assert RUN not in conn.log
     assert "5,000,000" in caught.value.detail  # the LLM sees the estimate
     assert "join" in caught.value.detail
 

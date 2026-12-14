@@ -27,6 +27,13 @@ _LLM_ENV_VARS = {
     "gemini": ("GOOGLE_API_KEY", "GEMINI_MODEL"),
 }
 
+# Audit QM-01: the most bytes one query's rows may add up to. A 1,000-row answer is usually well
+# under 1 MB; 5 MB leaves room for wide tables and stops a query built to fill the API's memory.
+DEFAULT_MAX_RESULT_BYTES = 5_000_000
+# The most it may be set to. The eval harness uses it for its own SQL (gold answers, BIRD's
+# 50,000 rows): it is not the shared API process.
+MAX_RESULT_BYTES_CEILING = 100_000_000
+
 
 class Settings(BaseSettings):
     """Every setting QueryMind needs. Each field maps to an env var of the same name in CAPS."""
@@ -140,6 +147,11 @@ class Settings(BaseSettings):
     # --- Query limits ---
     query_timeout_seconds: int = Field(default=10, gt=0, le=300)
     max_rows: int = Field(default=1000, gt=0, le=100_000)
+    # Audit QM-01: rows are added up on the database (their text form) and the query is stopped
+    # before the row that would go past this many bytes is sent (db/executor.py).
+    max_result_bytes: int = Field(
+        default=DEFAULT_MAX_RESULT_BYTES, ge=10_000, le=MAX_RESULT_BYTES_CEILING
+    )
     # How many SQL queries the agent may try per question: the first + repairs after an error.
     max_sql_attempts: int = Field(default=3, ge=1, le=5)
     # 9.4: the planner's estimate (EXPLAIN, in its own units) is checked before each query runs.

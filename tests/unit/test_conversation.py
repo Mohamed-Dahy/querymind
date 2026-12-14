@@ -90,6 +90,7 @@ class StubExecutor:
         timeout_seconds: int,
         row_scope: tuple[str, ...] | None = None,
         cost_limits: CostLimits | None = None,
+        max_bytes: int | None = None,
     ) -> QueryResult:
         self.queries.append(query)
         self.cost_limits.append(cost_limits)

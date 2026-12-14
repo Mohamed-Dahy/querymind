@@ -22,6 +22,7 @@ from querymind.db.errors import (
     QueryExecutionError,
     QueryTimeoutError,
     QueryTooHeavyError,
+    ResultTooLargeError,
 )
 from querymind.db.executor import QueryResult
 from querymind.db.query_cost import CostLimits
@@ -72,6 +73,7 @@ class StubExecutor:
         self.replies: deque[QueryResult | Exception] = deque()
         self.scopes: list[tuple[str, ...] | None] = []  # the row scope of each query (5.3)
         self.cost_limits: list[CostLimits | None] = []  # the cost check asked for (9.4)
+        self.max_bytes: list[int | None] = []  # the result size limit asked for (QM-01)
 
     def __call__(
         self,
@@ -81,9 +83,11 @@ class StubExecutor:
         timeout_seconds: int,
         row_scope: tuple[str, ...] | None = None,
         cost_limits: CostLimits | None = None,
+        max_bytes: int | None = None,
     ) -> QueryResult:
         self.queries.append(query)
         self.cost_limits.append(cost_limits)
+        self.max_bytes.append(max_bytes)
         self.scopes.append(row_scope)
         reply = self.replies.popleft() if self.replies else RESULT
         if isinstance(reply, Exception):
@@ -467,6 +471,26 @@ def test_a_too_heavy_query_is_sent_back_and_fixed(executor: StubExecutor) -> Non
     (attempt,) = final["attempts"]
     assert attempt.error_kind == "too_heavy"
     assert detail in llm.calls[1].prompt  # the repair sees why
+
+
+def test_the_result_size_limit_from_the_settings_reaches_the_executor(
+    executor: StubExecutor,
+) -> None:
+    build_graph().invoke(START, context=context(answering_llm()))
+    assert executor.max_bytes == [5_000_000]  # MAX_RESULT_BYTES' default
+
+
+def test_a_too_large_result_is_sent_back_and_fixed(executor: StubExecutor) -> None:
+    detail = "The rows add up to more than 5,000,000 bytes."
+    executor.replies.append(ResultTooLargeError("Too large.", detail=detail))
+    llm = FakeLLMProvider([draft("SELECT * FROM orders"), GOOD, "91."])
+    final = build_graph().invoke(START, context=context(llm))
+
+    assert final["result"] == RESULT
+    (attempt,) = final["attempts"]
+    assert attempt.error_kind == "too_large"
+    assert detail in llm.calls[1].prompt  # the repair sees why
+    assert "too large to send" in llm.calls[1].prompt  # and the hint for this kind
 
 
 def test_a_heavy_result_is_answered_with_a_warning_and_no_repair(executor: StubExecutor) -> None:

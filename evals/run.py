@@ -56,7 +56,7 @@ from evals.ratelimit import FREE_TIER, Limits
 from evals.report import Outcome, modes_text, status, summarize_outcomes, write_reports
 from querymind.agent.pipeline import Pipeline
 from querymind.agent.schemas import AgentReply, AskResult, ClarificationRequest, Refusal
-from querymind.config import ConfigError, Settings, get_settings
+from querymind.config import MAX_RESULT_BYTES_CEILING, ConfigError, Settings, get_settings
 from querymind.db.connection import connect_readonly
 from querymind.db.errors import DatabaseUnavailableError, QueryError
 from querymind.db.executor import QueryResult, execute_query
@@ -766,8 +766,11 @@ def run_references(
                     query = validate_sql(
                         item.sql, allowed_tables=tables, max_rows=settings.max_rows
                     )
-                    results[item.id] = execute_query(
-                        conn, query, timeout_seconds=settings.query_timeout_seconds
+                    results[item.id] = execute_query(  # the gold answer: the harness's own
+                        conn,
+                        query,
+                        timeout_seconds=settings.query_timeout_seconds,
+                        max_bytes=MAX_RESULT_BYTES_CEILING,
                     )
                 except UnsafeSqlError as exc:
                     failures[item.id] = f"rejected by the validator: {exc.reason}"

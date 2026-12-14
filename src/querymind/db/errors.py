@@ -30,6 +30,12 @@ class QueryTooHeavyError(QueryExecutionError):
     (usually a missing join condition). Like a database error, the agent can repair it."""
 
 
+class ResultTooLargeError(QueryExecutionError):
+    """Stopped while sending rows (audit QM-01): the result adds up to more bytes than
+    MAX_RESULT_BYTES, so it would fill the API's memory. The agent repairs it like a database
+    error (aggregate, or pick fewer and shorter columns)."""
+
+
 # --- Users' own databases (5.9). Every message is safe to show: it says what to fix, never
 # more than the user already knows (no internal addresses, no server replies). ---
 
