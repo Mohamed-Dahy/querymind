@@ -15,7 +15,9 @@ Checks, in order (the first failure raises UnsafeSqlError):
   3. Nothing inside it writes, locks or changes settings (DML in a CTE, SELECT INTO, FOR UPDATE).
   4. Every table is an allowed table in the public schema (so no system catalogs).
   5. Every function is on the allowlist (safety/allowed_functions.py). lpad / rpad also need a
-     plain whole-number length up to MAX_PAD_LENGTH (audit QM-01).
+     plain whole-number length up to MAX_PAD_LENGTH (audit QM-01). Function calls that don't
+     look like one are checked too (audit QM-02): every type named in a cast or typed literal
+     must be in ALLOWED_TYPES (no reg* or oid), and TABLESAMPLE is refused.
   6. The outer query returns at most `max_rows + 1` rows: a LIMIT is added, or lowered if too
      high. The one extra row lets the executor tell "exactly max_rows rows" apart from "more
      rows existed and were cut off" (it shows max_rows and reports `truncated`).
@@ -35,7 +37,11 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from querymind.safety.allowed_functions import ALLOWED_ANONYMOUS_FUNCTIONS, ALLOWED_FUNCTION_TYPES
+from querymind.safety.allowed_functions import (
+    ALLOWED_ANONYMOUS_FUNCTIONS,
+    ALLOWED_FUNCTION_TYPES,
+    ALLOWED_TYPES,
+)
 from querymind.safety.errors import UnsafeSqlError
 
 logger = logging.getLogger(__name__)
@@ -116,6 +122,7 @@ def validate_sql(sql: str, *, allowed_tables: Collection[str], max_rows: int) ->
         _reject_forbidden_nodes(query)
         tables = _check_tables(query, allowed_tables)
         _check_functions(query)
+        _check_hidden_functions(query)
         _enforce_row_limit(query, max_rows + 1)
     except UnsafeSqlError as exc:
         logger.warning("unsafe sql rejected", extra={"reason": exc.reason, "sql": sql})
@@ -273,6 +280,28 @@ def _check_pad_length(pad: exp.Pad) -> None:
         name = "lpad" if pad.args.get("is_left") else "rpad"
         raise UnsafeSqlError(
             f"{name} needs a length written as a whole number up to {MAX_PAD_LENGTH:,}."
+        )
+
+
+def _check_hidden_functions(query: exp.Query) -> None:
+    """Check 5, continued (audit QM-02): calls that run a function without naming one.
+
+    - A cast runs the target type's input function: `'pg_authid'::regclass` looks the name up in
+      pg_class, so a reg* cast reads the system catalogs (check 4 only sees tables). Every type
+      named anywhere (casts, `regclass 'x'` literals, `int[]` elements) must be in ALLOWED_TYPES.
+      A type sqlglot knows only by name (`.this` is text, or USERDEFINED) is refused: fail closed.
+    - TABLESAMPLE runs a sampling-method function, and its rows change on every run, so the same
+      SQL gives a different answer each time (the answer cache would repeat a random one).
+    """
+    for node in query.find_all(exp.DataType):
+        if not isinstance(node.this, exp.DataType.Type) or node.this not in ALLOWED_TYPES:
+            raise UnsafeSqlError(
+                f"Converting to {node.sql(dialect='postgres')} is not allowed: use a number, text,"
+                " date/time or boolean type (e.g. ::int, ::numeric, ::text, ::date)."
+            )
+    if query.find(exp.TableSample):
+        raise UnsafeSqlError(
+            "TABLESAMPLE is not allowed: the query must read the same rows every time."
         )
 
 
