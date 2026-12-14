@@ -6,18 +6,23 @@ the same question as a viewer and as the workspace's admin, then the saved conve
 re-run. Also `SELECT *`: the masked positions must be Postgres's own column order.
 """
 
+import logging
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from evals.golden_set import GOLDEN_DIR, load_golden_set
 from querymind.agent.pipeline import Pipeline
 from querymind.agent.schemas import SqlDraft
 from querymind.api.explorer import create_explorer
 from querymind.api.main import create_app
 from querymind.config import Settings
 from querymind.llm.fake import FakeLLMProvider
+from querymind.safety.errors import UnsafeSqlError
 from querymind.safety.pii import MASK
+from querymind.semantic.examples import load_all_examples
 from querymind.store.conversations import Owner, create_store
 from tests.auth_helpers import signed_in, user_for
 
@@ -117,3 +122,66 @@ def test_a_filter_on_a_personal_column_is_refused_for_a_viewer_only(
     assert (refused.status_code, refused.json()["error"]) == (422, "unsafe_sql")
     assert "customers.contact_name is personal data" in refused.json()["message"]
     assert answered.status_code == 200 and answered.json()["rows"] == [["Alfreds Futterkiste"]]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM products WHERE product_id = 1",
+        "SELECT c.category_name, count(*), round(avg(p.unit_price)::numeric, 2) "
+        "FROM products AS p JOIN categories AS c ON c.category_id = p.category_id "
+        "GROUP BY 1 ORDER BY 1",
+        "SELECT p.*, d.quantity FROM products AS p "
+        "JOIN order_details AS d ON d.product_id = p.product_id WHERE d.order_id = 10248",
+        "SELECT EXTRACT(YEAR FROM order_date) AS year, count(*) FROM orders GROUP BY 1 ORDER BY 1",
+    ],
+)
+def test_a_viewer_s_ordinary_queries_come_back_unmasked(
+    settings: Settings, owner: Owner, sql: str
+) -> None:
+    # Audit QM-04: a viewer's result columns are now compared with the saved schema's for every
+    # query (a column added since is masked). Postgres's own names must match sqlglot's, or the
+    # viewer would get *** everywhere.
+    draft = SqlDraft(sql=sql, explanation="An ordinary question.", tables_used=[])
+    viewer, _ = client_as(settings, owner, "viewer", draft)
+    with viewer:
+        reply = viewer.post("/ask", json=QUESTION)
+
+    assert reply.status_code == 200, reply.text
+    answer = reply.json()
+    assert answer["masked_columns"] == []
+    assert all(value != MASK for row in answer["rows"] for value in row)
+
+
+# Audit QM-04: every reference query, as a masked user, on real Postgres. The new column check
+# reaches every non-admin query, so none of these may now be refused for an unknown column or
+# come back masked whole because Postgres names a column differently from sqlglot.
+REFERENCES = [
+    (item.id, item.sql)
+    for name in ("northwind.yaml", "northwind_business.yaml", "chinook.yaml")
+    for item in load_golden_set(GOLDEN_DIR / name).questions
+] + [
+    (f"example {example.id}", example.sql)
+    for example in load_all_examples(
+        [Path("semantic_layer/northwind.yaml"), Path("semantic_layer/chinook.yaml")]
+    )
+]
+
+
+@pytest.fixture(scope="module")
+def masked_runs(settings: Settings) -> Pipeline:
+    return Pipeline(llm=FakeLLMProvider([]), settings=settings)  # rerun: no LLM call
+
+
+@pytest.mark.parametrize(("name", "sql"), REFERENCES, ids=[name for name, _ in REFERENCES])
+def test_every_reference_query_runs_for_a_masked_user_with_its_names_matching(
+    masked_runs: Pipeline, name: str, sql: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="querymind.safety.pii"):
+        try:
+            masked_runs.rerun(name, sql, mask_pii=True)
+        except UnsafeSqlError as exc:
+            # Refusing a filter or sort on a personal column is the guard doing its job; refusing
+            # a column the schema knows would be a regression.
+            assert "isn't in the schema" not in str(exc), exc
+    assert not [m for m in caplog.messages if m.startswith("masking every column")]
