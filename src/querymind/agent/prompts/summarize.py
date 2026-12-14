@@ -25,6 +25,8 @@ Question: {question}
 {note}"""
 
 
+CUT_NOTE = "Values ending in … were too long and are shortened here: don't quote them as complete."
+
 MASKED_NOTE = (
     "Values shown as *** are personal data hidden from this user: never guess them. If the "
     "question asks for them, say they are hidden."
@@ -39,19 +41,24 @@ def build_user_prompt(
     total: int,
     truncated: bool,
     masked: bool = False,
+    cut: bool = False,
 ) -> str:
     """Fill the template. `result_json` holds the columns and the rows sent to the LLM.
-    `masked`: some columns are masked personal data (5.4)."""
-    note = result_note(shown=shown, total=total, truncated=truncated)
+    `masked`: some columns are masked personal data (5.4). `cut`: some values were shortened
+    (audit QM-01)."""
+    note = result_note(shown=shown, total=total, truncated=truncated, cut=cut)
     if masked:
         note += "\n" + MASKED_NOTE
     return USER_TEMPLATE.format(question=question, result=result_json, note=note)
 
 
-def result_note(*, shown: int, total: int, truncated: bool) -> str:
-    """The line under the result that says how much of it the LLM is shown."""
+def result_note(*, shown: int, total: int, truncated: bool, cut: bool = False) -> str:
+    """The line under the result that says how much of it the LLM is shown, and whether long
+    values were shortened (`cut`)."""
     if truncated:
-        return f"Showing {shown} rows; the query hit the row limit, so more rows exist."
-    if shown < total:
-        return f"Showing the first {shown} of {total} rows."
-    return f"All {total} rows are shown."
+        note = f"Showing {shown} rows; the query hit the row limit, so more rows exist."
+    elif shown < total:
+        note = f"Showing the first {shown} of {total} rows."
+    else:
+        note = f"All {total} rows are shown."
+    return note + "\n" + CUT_NOTE if cut else note

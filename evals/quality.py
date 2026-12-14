@@ -181,9 +181,11 @@ def answer_case(
     if not isinstance(reply, AskResult):
         return case.model_copy(update={"skipped": outcome.reason or "no answer"})
     result = reply.result
-    result_json, shown = result_for_llm(result)
-    note = result_note(shown=shown, total=result.row_count, truncated=result.truncated)
-    case = case.model_copy(update={"context": f"{result_json}\n{note}"})
+    view = result_for_llm(result)
+    note = result_note(
+        shown=view.shown, total=result.row_count, truncated=result.truncated, cut=view.cut
+    )
+    case = case.model_copy(update={"context": f"{view.json}\n{note}"})
     if reply.answer.from_llm:
         return case.model_copy(update={"summary": reply.answer.text, "from_llm": True})
     if rejected is not None:
