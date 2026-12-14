@@ -97,7 +97,7 @@ from querymind.insights.change import shape_problem
 from querymind.llm import LLMError
 from querymind.safety.errors import UnsafeSqlError
 from querymind.safety.pii import NO_MASK
-from querymind.safety.sql_validator import validate_sql
+from querymind.safety.sql_validator import tables_read, validate_sql
 from querymind.semantic.retrieval import SchemaSelection
 
 logger = logging.getLogger(__name__)
@@ -235,6 +235,10 @@ def _cached(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
     Only a first question is looked up (a follow-up's meaning depends on the turns before it),
     and never a "Why did it change?" run. A hit becomes the draft, so run_sql validates and runs
     it exactly like the LLM's SQL: this user's tables, masking, rows and the cost check.
+
+    Audit QM-03: the draft's SQL is streamed to the user as soon as this node ends, before
+    run_sql. The cache is shared by everyone on a database (the demo one by every workspace),
+    so a hit is dropped here unless this user may see it: see `_hit_is_visible`.
     """
     find = runtime.context.find_cached
     if find is None or state.get("history") or runtime.context.change is not None:
@@ -242,6 +246,12 @@ def _cached(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
     hit = find(state["question"])
     if hit is None:
         return {"cache_eligible": True}
+    if not _hit_is_visible(hit.sql, state, runtime):
+        # Someone with more access asked this before. A miss for this user: the LLM writes
+        # SQL from the tables they can see, and nothing of the hit reaches them. Not kept
+        # either, so their narrower answer doesn't replace the entry.
+        logger.info("answer cache hit not visible to this user")
+        return {"cache_eligible": False}
     logger.info("answer cache hit", extra={"similarity": round(hit.similarity, 4)})
     return {
         "cache_eligible": True,
@@ -254,6 +264,21 @@ def _cached(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
             tables_used=list(hit.tables),
         ),
     }
+
+
+def _hit_is_visible(sql: str, state: AgentState, runtime: Runtime[AgentContext]) -> bool:
+    """True if this user may be shown a cached hit's SQL (audit QM-03): every table it reads is
+    one of theirs, and, when their personal data is masked, the PII guard would let it run.
+
+    The same rules as a learned example (`_with_learned`). The tables are read from the SQL
+    itself, not the entry's saved list. run_sql still validates the hit in full before it runs.
+    """
+    try:
+        tables = tables_read(sql)
+    except UnsafeSqlError:
+        return False
+    guard = runtime.context.pii_guard
+    return tables <= set(state["table_names"]) and (guard is None or guard.allows(sql))
 
 
 def _after_retrieve(state: AgentState) -> str:

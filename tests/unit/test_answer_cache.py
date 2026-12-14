@@ -1,6 +1,8 @@
 """The answer cache (9.2): matching, the literal guard, scope and expiry, and the agent reusing a
 cached answer's SQL with no LLM call. In memory: no database, no LLM, no embeddings service."""
 
+import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
@@ -9,8 +11,9 @@ from uuid import uuid4
 import pytest
 from pydantic import SecretStr
 
+from querymind.agent.events import Finished, SqlEvent
 from querymind.agent.pipeline import Pipeline
-from querymind.agent.schemas import AskResult, CacheHit
+from querymind.agent.schemas import AskResult, CacheHit, SqlDraft
 from querymind.api.audit_trail import for_reply
 from querymind.api.schemas import AskResponse
 from querymind.cache.answer_cache import (
@@ -26,7 +29,7 @@ from querymind.llm.embeddings import EmbeddingProvider, MemoEmbeddings
 from querymind.llm.fake import FakeLLMProvider, FakeResponse
 from querymind.safety.errors import UnsafeSqlError
 from tests.auth_helpers import TEST_USER
-from tests.unit.test_conversation import TOP, StubExecutor, db_error
+from tests.unit.test_conversation import IN_1997, TOP, StubExecutor, db_error
 from tests.unit.test_conversation import executor as executor  # the fixture, re-exported
 
 DEMO = CacheScope(connection_id=None, schema_tag="t1")
@@ -231,12 +234,46 @@ def test_the_reused_sql_is_checked_again_for_this_user(executor: StubExecutor) -
     cache = MemoryAnswerCache()
     answer(pipeline(llm(TOP, "Two."), cache), "Top customers by revenue")
 
-    # This user may not read `customers`: the cached SQL is refused by the validator, so the
-    # LLM writes SQL as usual, and the refused hit didn't use up one of its 3 tries.
+    # This user may not read `customers`: the hit is dropped before it is shown (audit QM-03,
+    # `_hit_is_visible`), the LLM writes SQL as usual, and the validator refuses each try.
     fresh = llm(TOP, TOP, TOP)
     with pytest.raises(UnsafeSqlError):
         pipeline(fresh, cache).ask("Top customers by revenue", allowed_tables=frozenset({"orders"}))
     assert len(fresh.calls) == 3
+
+
+def test_a_visible_hit_that_fails_today_is_rewritten_without_using_a_try(
+    executor: StubExecutor,
+) -> None:
+    # run_sql's own refusal (`cache_refused`): the hit is this user's to see, but running it
+    # fails today (a column dropped since, say). The LLM writes fresh SQL, and the failed hit is
+    # neither a failed try nor the answer.
+    cache = MemoryAnswerCache()
+    answer(pipeline(llm(TOP, "Two."), cache), "Top customers by revenue")
+    executor.replies.append(db_error())  # the hit's run
+    fresh = llm(IN_1997)
+    reply = answer(pipeline(fresh, cache), "Top customers by revenue", summarize_answer=False)
+    assert len(fresh.calls) == 1
+    assert reply.cache is None and reply.failed_attempts == ()
+    assert reply.sql == IN_1997.sql + " LIMIT 1001"
+
+
+def test_an_entry_cached_before_the_cast_rule_is_refused_and_rewritten(
+    executor: StubExecutor, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Audit task 4 made `::regclass` unsafe. An entry saved before it reads only allowed tables,
+    # so it is visible, but the validator in run_sql refuses it: the LLM writes fresh SQL.
+    cache = MemoryAnswerCache()
+    answer(pipeline(llm(TOP, "Two."), cache), "Top customers by revenue")
+    old_sql = "SELECT company_name::regclass FROM customers LIMIT 1001"
+    cache.entries[0] = replace(cache.entries[0], sql=old_sql)
+    fresh = llm(TOP)
+    with caplog.at_level(logging.INFO, logger="querymind.agent.graph"):
+        reply = answer(pipeline(fresh, cache), "Top customers by revenue", summarize_answer=False)
+    assert "cached sql refused" in caplog.messages  # the hit was found, then refused
+    assert len(fresh.calls) == 1
+    assert reply.cache is None and reply.failed_attempts == ()
+    assert all("regclass" not in q.sql for q in executor.queries)  # never ran
 
 
 def test_a_follow_up_is_never_looked_up_nor_kept(executor: StubExecutor) -> None:
@@ -296,11 +333,51 @@ def test_the_reply_and_the_audit_line_say_what_a_hit_saved() -> None:
 
 
 def test_the_stream_reports_a_hit_s_sql_as_the_first_try(executor: StubExecutor) -> None:
-    from querymind.agent.events import SqlEvent
-
     cache = MemoryAnswerCache()
     answer(pipeline(llm(TOP, "Two."), cache), "Top customers by revenue")
     events = list(pipeline(llm(), cache).stream("Top customers by revenue"))
 
     tries = [e for e in events if isinstance(e, SqlEvent)]
     assert [(t.attempt, t.sql) for t in tries] == [(1, TOP.sql + " LIMIT 1001")]
+
+
+# --- Audit QM-03: a hit is only shown to someone who may see it ---------------------------------
+
+ORDERS_ONLY = SqlDraft(
+    sql="SELECT count(*) AS n FROM orders", explanation="Orders.", tables_used=["orders"]
+)
+
+
+def test_a_hit_on_tables_this_user_cant_see_is_never_shown(executor: StubExecutor) -> None:
+    cache = MemoryAnswerCache()
+    answer(pipeline(llm(TOP, "Two."), cache), "Top customers by revenue")  # may read customers
+
+    own = llm(ORDERS_ONLY)
+    events = list(
+        pipeline(own, cache).stream(
+            "Top customers by revenue",
+            allowed_tables=frozenset({"orders"}),
+            summarize_answer=False,
+        )
+    )
+
+    # The stream never carries the cached SQL (it names `customers`): only the LLM's own.
+    tries = [e.sql for e in events if isinstance(e, SqlEvent)]
+    assert tries == [ORDERS_ONLY.sql]
+    assert len(own.calls) == 1  # a miss for this user: the LLM wrote its SQL
+    [finished] = [e for e in events if isinstance(e, Finished)]
+    assert isinstance(finished.reply, AskResult) and finished.reply.cache is None
+    # Their narrower answer didn't replace the entry.
+    assert [e.sql for e in cache.entries] == [TOP.sql + " LIMIT 1001"]
+
+
+def test_a_hit_on_tables_this_user_can_see_is_still_used(executor: StubExecutor) -> None:
+    cache = MemoryAnswerCache()
+    answer(pipeline(llm(TOP, "Two."), cache), "Top customers by revenue")
+    no_llm = llm()
+    reply = answer(
+        pipeline(no_llm, cache),
+        "Top customers by revenue",
+        allowed_tables=frozenset({"customers", "orders"}),
+    )
+    assert reply.cache is not None and no_llm.calls == []

@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from querymind.agent import pipeline as pipeline_module
+from querymind.agent.events import SqlEvent
 from querymind.agent.pipeline import Pipeline
 from querymind.agent.prompts.summarize import MASKED_NOTE
 from querymind.agent.sanity import check_result
@@ -24,6 +25,7 @@ from querymind.agent.schemas import AnswerSource, AskResult, FewShotExample, Sql
 from querymind.api.main import create_app
 from querymind.api.onboarding import DictionaryEdit, TableEdit, apply_edit
 from querymind.auth.tokens import AuthUser
+from querymind.cache.answer_cache import MemoryAnswerCache
 from querymind.config import Settings
 from querymind.db.executor import QueryResult
 from querymind.db.schema import Column, SchemaInfo, Table
@@ -330,7 +332,7 @@ BY_NAME = SqlDraft(
 ROWS = result(["company_name", "contact_name"], ["Alfreds Futterkiste", "Maria Anders"])
 
 
-def shop_pipeline(*responses: Any) -> tuple[Pipeline, FakeLLMProvider]:
+def shop_pipeline(*responses: Any, **options: Any) -> tuple[Pipeline, FakeLLMProvider]:
     """A saved database (5.11) with no dictionary: its personal columns are guessed by name."""
     settings = Settings.model_validate(
         {
@@ -349,7 +351,8 @@ def shop_pipeline(*responses: Any) -> tuple[Pipeline, FakeLLMProvider]:
     )
     llm = FakeLLMProvider(list(responses))
     source = AnswerSource(database="shop", description="")
-    return Pipeline(llm=llm, settings=settings, connect=MagicMock(), source=source), llm
+    pipeline = Pipeline(llm=llm, settings=settings, connect=MagicMock(), source=source, **options)
+    return pipeline, llm
 
 
 @pytest.fixture
@@ -387,6 +390,23 @@ def test_an_admin_on_the_same_pipeline_sees_everything(shop: StubExecutor) -> No
     assert reply.result.masked_columns == []
     assert "Maria Anders" in llm.calls[0].prompt  # the sample row
     assert PERSONAL_HEADER not in llm.calls[0].prompt
+
+
+def test_a_cached_answer_a_masked_user_may_not_run_is_never_shown(shop: StubExecutor) -> None:
+    # Audit QM-03: an admin's answer filters on a personal value. For a masked user that SQL is
+    # refused, so the hit is dropped before its SQL (with "Maria Anders" in it) is streamed.
+    cache = MemoryAnswerCache()
+    question = "Which customer has Maria Anders?"
+    admin, _ = shop_pipeline(BY_NAME, answer_cache=cache)
+    assert isinstance(admin.ask(question, summarize_answer=False), AskResult)
+    assert len(cache.entries) == 1
+
+    masked, llm = shop_pipeline(CONTACTS, answer_cache=cache)
+    events = list(masked.stream(question, mask_pii=True, summarize_answer=False))
+
+    tries = [e.sql for e in events if isinstance(e, SqlEvent)]
+    assert tries == [CONTACTS.sql]  # only the LLM's own draft
+    assert len(llm.calls) == 1
 
 
 def test_a_query_filtering_on_personal_data_is_repaired_never_run(shop: StubExecutor) -> None:
