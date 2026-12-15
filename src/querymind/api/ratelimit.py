@@ -1,7 +1,7 @@
 """Rate limits (5.6): how many questions, re-runs, logins and sign-ups, per user, per IP, in total.
 
     limits = RateLimits.from_settings(settings)
-    limits.check_question(user_id)        # raises RateLimitedError(retry_after_seconds=…) when over
+    limits.check_question(user_id, demo_key=True)   # raises RateLimitedError(retry_after_seconds=…)
 
 Each limit is a **sliding window**: "at most N in the last W seconds", counted from timestamps, so
 there is no burst at the turn of a minute the way a fixed "per calendar minute" counter allows.
@@ -9,8 +9,10 @@ A request is checked against all its limits first, and counted in all of them on
 has room: a refused request uses up nothing.
 
 Why each one:
-- questions per user (minute, day): every question costs LLM calls on our key (until BYOK, 5.8);
-- questions for everyone, per day: open sign-up means many accounts could add up to any bill;
+- questions per user (minute, day): each one runs SQL, and on the demo key costs LLM calls;
+- questions for everyone, per day: open sign-up means many accounts could add up to any bill on
+  our demo key. Only questions on that key count (audit QM-07): a workspace on its own key (5.8)
+  pays its own LLM calls, so five throwaway accounts can't lock it out for the day;
 - re-runs per user: no LLM, but each runs SQL on the database;
 - logins per IP and per email: password guessing, and Argon2id spends ~64 MiB on each attempt;
 - sign-ups per IP: creating accounts in bulk.
@@ -210,15 +212,19 @@ class RateLimits:
             for window, key, _ in checks:
                 window.add(key)
 
-    def check_question(self, user_id: UUID) -> None:
+    def check_question(self, user_id: UUID, *, demo_key: bool) -> None:
+        """A question: the user's own limits always; the total for everyone only on the demo key.
+
+        `demo_key` has no default: each caller must say whose LLM key answers (audit QM-07).
+        """
         user = str(user_id)
-        self._check(
-            [
-                (self._questions_minute, user, "questions_minute"),
-                (self._questions_day, user, "questions_day"),
-                (self._questions_total, "everyone", "questions_everyone"),
-            ]
-        )
+        checks: list[tuple[SlidingWindow, str, LimitName]] = [
+            (self._questions_minute, user, "questions_minute"),
+            (self._questions_day, user, "questions_day"),
+        ]
+        if demo_key:
+            checks.append((self._questions_total, "everyone", "questions_everyone"))
+        self._check(checks)
 
     def check_rerun(self, user_id: UUID) -> None:
         self._check([(self._reruns, str(user_id), "reruns")])

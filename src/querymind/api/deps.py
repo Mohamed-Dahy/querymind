@@ -210,16 +210,42 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def get_workspace_llms(request: Request) -> WorkspaceLLMs | None:
+    """What builds each workspace's own provider, or None (tests: every question on the
+    pipeline's own LLM)."""
+    llms: WorkspaceLLMs | None = request.app.state.workspace_llms
+    return llms
+
+
 def limit_questions(
-    user: CurrentUser, limits: Annotated[RateLimits | None, Depends(get_limits)]
+    user: CurrentUser,
+    limits: Annotated[RateLimits | None, Depends(get_limits)],
+    llms: Annotated[WorkspaceLLMs | None, Depends(get_workspace_llms)],
 ) -> None:
     """Room for one more question (5.6). After the login check: a 401 comes before a 429.
+
+    The total for everyone counts only questions on our demo key (audit QM-07). Checked here,
+    before the route, so an over-limit stream is still a plain 429 and a refused question uses
+    up none of the user's own limits.
 
     Raises:
         RateLimitedError: over a limit (HTTP 429 with Retry-After).
     """
     if limits is not None:
-        limits.check_question(user.user_id)
+        limits.check_question(user.user_id, demo_key=_on_demo_key(llms, user))
+
+
+def _on_demo_key(llms: WorkspaceLLMs | None, user: AuthUser) -> bool:
+    """Whether the demo key answers this user's questions: their workspace saved no key of its
+    own. Only whether a key is saved: decrypting it stays in the route, inside the `try` that
+    writes the question's audit line. A store that fails counts as the demo key (the stricter
+    limits), and the route then reports that failure with its audit line."""
+    if llms is None:
+        return True
+    try:
+        return not llms.has_own_key(user.workspace_id)
+    except StoreUnavailableError:
+        return True
 
 
 def limit_key_checks(
@@ -316,13 +342,6 @@ def get_tracer(request: Request) -> Tracer:
     """Starts each question's trace (9.1); NoTracer when tracing is off."""
     tracer: Tracer = getattr(request.app.state, "tracer", None) or NoTracer()
     return tracer
-
-
-def get_workspace_llms(request: Request) -> WorkspaceLLMs | None:
-    """What builds each workspace's own provider, or None (tests: every question on the
-    pipeline's own LLM)."""
-    llms: WorkspaceLLMs | None = request.app.state.workspace_llms
-    return llms
 
 
 def limit_member_adds(

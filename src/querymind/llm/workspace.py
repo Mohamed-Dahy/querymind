@@ -53,6 +53,15 @@ class WorkspaceLLMs:
         self._cache: OrderedDict[UUID, tuple[UUID, LLMProvider]] = OrderedDict()
         self._lock = threading.Lock()
 
+    def has_own_key(self, workspace_id: UUID) -> bool:
+        """Whether the workspace saved its own key, without decrypting it (the question limits,
+        audit QM-07).
+
+        Raises:
+            StoreUnavailableError: the app's database failed.
+        """
+        return self._keys.get(workspace_id) is not None
+
     def provider_for(self, workspace_id: UUID) -> LLMProvider | None:
         """The workspace's own provider, or None when it has no key (the demo key answers).
 

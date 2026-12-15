@@ -96,8 +96,8 @@ QueryMind runs SQL written by an AI, so the database is protected in layers:
   15 minutes). Passwords are stored only as Argon2id hashes. The refresh token sits in an httpOnly cookie, is
   replaced on every use, and a copied one that comes back logs that whole session out. Each user sees only their
   own conversations: someone else's reads as "doesn't exist". A test calls every route without a login.
-- **Rate limits.** Per user (10 questions a minute, 200 a day), for everyone together (1,000 questions a day: it
-  is our LLM key), on re-runs, and on logins per address and per email, so passwords can't be guessed in bulk.
+- **Rate limits.** Per user (10 questions a minute, 200 a day), for everyone together on our demo LLM key
+  (1,000 questions a day; a workspace on its own key doesn't count toward it), on re-runs, and on logins per address and per email, so passwords can't be guessed in bulk.
   Over a limit: HTTP 429 with `Retry-After`, and the web UI counts down.
 - **Bring your own LLM key.** A workspace admin picks a provider from a fixed list (Groq, Gemini, OpenAI,
   OpenRouter, DeepSeek, Together, Anthropic), a model and a key; one tiny test call checks them before saving, and
