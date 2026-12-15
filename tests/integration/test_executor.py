@@ -128,9 +128,11 @@ def test_timeout_does_not_stick_to_the_connection(ro_conn: psycopg.Connection) -
     ("sql", "stopped_by"),
     [
         # Layer: the server-side cursor and the size check's subquery (QM-01): both accept only a
-        # query, and a data-modifying WITH is refused anywhere but the top level.
-        ("DELETE FROM orders", 'syntax error at or near "DELETE"'),
-        ("UPDATE products SET unit_price = 0", 'syntax error at or near "UPDATE"'),
+        # query, and a data-modifying WITH is refused anywhere but the top level. DELETE and
+        # UPDATE are non-reserved words in Postgres, so inside the subquery's brackets they are
+        # read as a table name: the syntax error lands on the word after them.
+        ("DELETE FROM orders", 'syntax error at or near "FROM"'),
+        ("UPDATE products SET unit_price = 0", 'syntax error at or near "SET"'),
         (
             "WITH gone AS (DELETE FROM orders RETURNING *) SELECT count(*) FROM gone",
             "WITH clause containing a data-modifying statement must be at the top level",
