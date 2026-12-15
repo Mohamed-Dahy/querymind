@@ -57,6 +57,7 @@ from querymind.store.errors import (
     DictionaryNotFoundError,
     EmailCheckInvalidError,
     EmailCheckLimitError,
+    EmailNotVerifiedError,
     EmailOffError,
     FeedbackNotFoundError,
     FeedbackStateError,
@@ -125,6 +126,7 @@ ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     # Members (5.12).
     AccountNotFoundError: (404, "account_not_found"),
     AlreadyMemberError: (409, "already_member"),
+    EmailNotVerifiedError: (409, "email_not_verified"),  # audit QM-06
     LastAdminError: (409, "last_admin"),
     WatchNotFoundError: (404, "watch_not_found"),  # 8.1
     WatchLimitError: (409, "watch_limit"),

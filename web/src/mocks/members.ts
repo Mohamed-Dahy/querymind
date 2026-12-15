@@ -1,7 +1,9 @@
 /**
  * The fake API's workspace members (U7.1d), in localStorage like the saved databases: you (the
- * admin), an analyst whose rows are scoped to one region, and a viewer. A few emails show each
- * refusal the add form must handle; any other email is "someone who has signed up".
+ * admin), an analyst whose rows are scoped to one region, and a viewer whose email isn't verified
+ * (added before the audit's QM-06 check). A few emails show each refusal the add form must handle;
+ * any other email is "someone who has signed up and verified their email". The fake API has email
+ * on (mocks/watches.ts), so an unverified address is refused, as the real one would.
  *
  * Messages as recorded from the real API on 2026-11-16 (live, two accounts).
  */
@@ -18,11 +20,15 @@ export const MEMBER_TRIGGERS = {
   unknownEmail: 'nobody@example.com',
   /** → `rate_limited` (429, wait 30 s) */
   tooManyEmail: 'too-many@example.com',
+  /** → `email_not_verified` (409): signed up, never verified the address (audit QM-06) */
+  unverifiedEmail: 'unverified@example.com',
 } as const
 
 export const MEMBER_MESSAGES = {
   account_not_found: 'No account has this email: they need to sign up first.',
   already_member: 'They are already a member of this workspace.',
+  email_not_verified:
+    "Their email isn't verified yet. Ask them to verify it on their Alerts page (it sends them a link), then add them again.",
   last_admin: 'A workspace needs an admin: make someone else an admin first.',
   member_not_found: 'This workspace has no such member.',
   rate_limited: LIMIT_MESSAGES.member_adds,
@@ -36,6 +42,7 @@ function seed(): MemberInfo[] {
       role: 'admin',
       row_scope: null,
       added_at: '2026-11-02T09:00:00Z',
+      email_checked: true,
     },
     {
       user_id: '5f0d6c1e-0000-4000-8000-000000000011',
@@ -43,6 +50,7 @@ function seed(): MemberInfo[] {
       role: 'analyst',
       row_scope: ['Eastern'],
       added_at: '2026-11-09T14:30:00Z',
+      email_checked: true,
     },
     {
       user_id: '5f0d6c1e-0000-4000-8000-000000000012',
@@ -50,6 +58,7 @@ function seed(): MemberInfo[] {
       role: 'viewer',
       row_scope: null,
       added_at: '2026-11-12T08:15:00Z',
+      email_checked: false,
     },
   ]
 }
@@ -73,6 +82,7 @@ export function addMockMember(email: string, role: Role): MemberInfo | Refusal {
   const address = email.trim().toLowerCase() // accounts are stored lower-case
   if (address === MEMBER_TRIGGERS.unknownEmail) return 'account_not_found'
   if (address === MEMBER_TRIGGERS.tooManyEmail) return 'rate_limited'
+  if (address === MEMBER_TRIGGERS.unverifiedEmail) return 'email_not_verified'
   const all = loadMockMembers()
   if (all.some((member) => member.email === address)) return 'already_member'
   const added: MemberInfo = {
@@ -81,6 +91,7 @@ export function addMockMember(email: string, role: Role): MemberInfo | Refusal {
     role,
     row_scope: null,
     added_at: new Date().toISOString(),
+    email_checked: true,
   }
   saveAll([...all, added])
   return added

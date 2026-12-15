@@ -163,6 +163,10 @@ Things that switch it off:
   their role or removes them. A change applies at the person's very next request (the role is read from the
   membership every time, not trusted from the login token), and a workspace can never lose its last admin.
   Someone in several workspaces switches between them; removed from one, they land back in their own.
+  Sign-up doesn't prove an email address, so on a server that sends email (`SMTP_HOST` set) only a **verified**
+  address can be added: the person opens the link from their Alerts page first. Accounts made before this
+  check start unverified. Without email nothing can be proved: the member is added, marked "email not
+  verified", and the admin is told to make sure it is the right person.
 
 ## How accurate is it?
 

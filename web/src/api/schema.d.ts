@@ -140,7 +140,8 @@ export interface paths {
         put?: never;
         /**
          * Add Member
-         * @description Add someone who has signed up to your workspace, with a role. Admins only; audited.
+         * @description Add someone who has signed up to your workspace, with a role. When this server sends
+         *     email, their address must be verified. Admins only; audited.
          */
         post: operations["add_member_admin_members_post"];
         delete?: never;
@@ -2491,6 +2492,11 @@ export interface components {
             /** Email */
             email: string;
             /**
+             * Email Checked
+             * @description Whether its owner verified the address (a link sent to it was opened)
+             */
+            email_checked: boolean;
+            /**
              * Role
              * @enum {string}
              */
@@ -4009,7 +4015,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Already a member */
+            /** @description Already a member, or (when this server sends email) not verified */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -709,6 +709,7 @@ const MEMBER_STATUS = {
   account_not_found: 404,
   member_not_found: 404,
   already_member: 409,
+  email_not_verified: 409,
   last_admin: 409,
   rate_limited: 429,
 } as const

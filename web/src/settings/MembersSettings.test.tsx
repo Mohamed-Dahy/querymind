@@ -42,6 +42,9 @@ describe('Settings → Members', () => {
     expect(roleOf('sam@example.com')).toHaveValue('analyst')
     expect(row('sam@example.com')).toHaveTextContent('Rows: Only rows tagged Eastern')
     expect(row('lee@example.com')).toHaveTextContent('Rows: All rows')
+    // Audit QM-06: whose address nobody proved.
+    expect(row('lee@example.com')).toHaveTextContent('email not verified')
+    expect(row('sam@example.com')).not.toHaveTextContent('email not verified')
     await waitFor(() => expect(document.title).toBe('Members · Settings · QueryMind'))
   })
 
@@ -123,6 +126,7 @@ describe('Settings → Members', () => {
   it.each([
     [MEMBER_TRIGGERS.unknownEmail, 'they need to sign up first'],
     ['sam@example.com', 'already a member of this workspace'],
+    [MEMBER_TRIGGERS.unverifiedEmail, 'verify it on their Alerts page'], // audit QM-06
   ])('%s: says why, next to the email', async (email, why) => {
     const user = userEvent.setup()
     await openTab()
@@ -136,6 +140,35 @@ describe('Settings → Members', () => {
     expect(alert).toHaveTextContent(why)
     expect(field).toHaveAttribute('aria-invalid', 'true')
     expect(field.getAttribute('aria-describedby')).toBe(alert.id)
+  })
+
+  it('without email on the server, an unverified member is added with a warning (QM-06)', async () => {
+    server.use(
+      http.post(MEMBERS_URL, () =>
+        HttpResponse.json(
+          {
+            user_id: '5f0d6c1e-0000-4000-8000-000000000099',
+            email: 'kim@example.com',
+            role: 'viewer',
+            row_scope: null,
+            added_at: '2026-12-15T10:00:00Z',
+            email_checked: false,
+          },
+          { status: 201 },
+        ),
+      ),
+    )
+    const user = userEvent.setup()
+    await openTab()
+
+    const form = screen.getByRole('form', { name: 'Add a member' })
+    await user.type(within(form).getByLabelText('Email'), 'kim@example.com')
+    await user.click(within(form).getByRole('button', { name: 'Add' }))
+
+    const warning =
+      "kim@example.com added as viewer. Their email isn't verified: make sure it belongs to the person you meant."
+    expect(await screen.findByText(warning)).toBeVisible()
+    expect(row('kim@example.com')).toHaveTextContent('email not verified')
   })
 
   it('too many adds: a countdown on the button', async () => {

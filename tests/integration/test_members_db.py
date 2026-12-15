@@ -4,6 +4,7 @@ guard under concurrency, switching workspaces, and the whole flow over HTTP.
 Needs the app's storage: `uv run python data/setup_app_db.py` with APP_DB_USER/APP_DB_PASSWORD.
 """
 
+import hashlib
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -27,9 +28,11 @@ from querymind.store.accounts import (
     own_workspace_name,
 )
 from querymind.store.audit import AuditStore
+from querymind.store.email_checks import EmailCheckStore
 from querymind.store.errors import (
     AccountNotFoundError,
     AlreadyMemberError,
+    EmailNotVerifiedError,
     LastAdminError,
     MemberNotFoundError,
 )
@@ -98,7 +101,9 @@ def test_an_admin_adds_lists_reroles_and_removes_a_member(
     admin, ana = sign_up(), sign_up()
     workspace = admin.workspace_id
 
-    added = members.add(workspace, ana.email.upper(), "viewer")  # any case, as sign-up stores it
+    added = members.add(
+        workspace, ana.email.upper(), "viewer", needs_checked_email=False
+    )  # any case, as sign-up stores it
     assert (added.user_id, added.role, added.row_scope) == (ana.user_id, "viewer", None)
     assert [(m.email, m.role) for m in members.list(workspace)] == [
         (admin.email, "admin"),
@@ -120,19 +125,60 @@ def test_only_a_signed_up_enabled_user_can_be_added_once(
     settings: Settings, members: MemberStore, sign_up: SignUp
 ) -> None:
     admin, ana = sign_up(), sign_up()
-    members.add(admin.workspace_id, ana.email, "viewer")
+    members.add(admin.workspace_id, ana.email, "viewer", needs_checked_email=False)
 
     with pytest.raises(AlreadyMemberError):
-        members.add(admin.workspace_id, ana.email, "analyst")
+        members.add(admin.workspace_id, ana.email, "analyst", needs_checked_email=False)
     with pytest.raises(AccountNotFoundError):
-        members.add(admin.workspace_id, f"nobody-{uuid4()}@example.com", "viewer")
+        members.add(
+            admin.workspace_id, f"nobody-{uuid4()}@example.com", "viewer", needs_checked_email=False
+        )
     other = sign_up()
     with connect_app(settings) as conn:
         conn.execute(
             "UPDATE querymind_app.users SET disabled = true WHERE id = %s", (other.user_id,)
         )
     with pytest.raises(AccountNotFoundError):
-        members.add(admin.workspace_id, other.email, "viewer")
+        members.add(admin.workspace_id, other.email, "viewer", needs_checked_email=False)
+
+
+# --- A verified email (audit QM-06) -------------------------------------------------------------
+
+
+def verify_email(settings: Settings, account: Account) -> None:
+    """The 8.3 email check, as its owner would do it: a link is sent, then opened."""
+    checks, now = EmailCheckStore(settings), datetime.now(UTC)
+    token_hash = hashlib.sha256(uuid4().bytes).hexdigest()  # 64 characters, as the table needs
+    checks.start(account.user_id, account.email, token_hash, now=now)
+    checks.confirm(account.user_id, token_hash, now=now)
+
+
+def test_with_email_on_only_a_verified_address_can_be_added(
+    settings: Settings, members: MemberStore, sign_up: SignUp
+) -> None:
+    admin, impostor, ana = sign_up(), sign_up(), sign_up()
+    verify_email(settings, ana)
+
+    with pytest.raises(EmailNotVerifiedError):
+        members.add(admin.workspace_id, impostor.email, "admin", needs_checked_email=True)
+    added = members.add(admin.workspace_id, ana.email, "viewer", needs_checked_email=True)
+
+    assert added.email_checked is True
+    # The refused one never got in; the list shows who is verified.
+    assert [(m.email, m.email_checked) for m in members.list(admin.workspace_id)] == [
+        (admin.email, False),
+        (ana.email, True),
+    ]
+
+
+def test_without_email_an_unverified_address_is_added_and_marked(
+    members: MemberStore, sign_up: SignUp
+) -> None:
+    admin, lee = sign_up(), sign_up()
+
+    added = members.add(admin.workspace_id, lee.email, "viewer", needs_checked_email=False)
+
+    assert (added.user_id, added.email_checked) == (lee.user_id, False)
 
 
 def test_promotion_clears_the_row_scope_and_demotion_starts_with_every_row(
@@ -140,7 +186,7 @@ def test_promotion_clears_the_row_scope_and_demotion_starts_with_every_row(
 ) -> None:
     admin, ana = sign_up(), sign_up()
     scopes = RowScopeStore(settings)
-    members.add(admin.workspace_id, ana.email, "viewer")
+    members.add(admin.workspace_id, ana.email, "viewer", needs_checked_email=False)
     scopes.set(admin.workspace_id, ana.user_id, ("Eastern",))
 
     promoted, _ = members.set_role(admin.workspace_id, ana.user_id, "admin")
@@ -155,7 +201,7 @@ def test_the_last_admin_can_be_neither_demoted_nor_removed(
 ) -> None:
     admin, ana = sign_up(), sign_up()
     workspace = admin.workspace_id
-    members.add(workspace, ana.email, "viewer")
+    members.add(workspace, ana.email, "viewer", needs_checked_email=False)
 
     with pytest.raises(LastAdminError):
         members.set_role(workspace, admin.user_id, "analyst")
@@ -177,7 +223,7 @@ def test_a_disabled_admin_doesnt_count_as_the_other_admin(
     settings: Settings, members: MemberStore, sign_up: SignUp
 ) -> None:
     admin, ana = sign_up(), sign_up()
-    members.add(admin.workspace_id, ana.email, "admin")
+    members.add(admin.workspace_id, ana.email, "admin", needs_checked_email=False)
     with connect_app(settings) as conn:
         conn.execute("UPDATE querymind_app.users SET disabled = true WHERE id = %s", (ana.user_id,))
 
@@ -191,7 +237,7 @@ def test_two_admins_demoting_each_other_at_once_leave_one_admin(
     """The race the row locks prevent: without them, both would see "another admin stays"."""
     first, second = sign_up(), sign_up()
     workspace = first.workspace_id
-    members.add(workspace, second.email, "admin")
+    members.add(workspace, second.email, "admin", needs_checked_email=False)
     outcome: dict[str, Any] = {}
 
     def demote_first() -> None:
@@ -233,7 +279,7 @@ def test_removed_from_their_last_workspace_they_get_a_new_one_of_their_own(
     settings: Settings, accounts: AccountStore, members: MemberStore, sign_up: SignUp
 ) -> None:
     admin, ana = sign_up(), sign_up()
-    members.add(admin.workspace_id, ana.email, "viewer")
+    members.add(admin.workspace_id, ana.email, "viewer", needs_checked_email=False)
     without_own_workspace(settings, ana)
 
     removal = members.remove(admin.workspace_id, ana.user_id)  # an admin may always remove
@@ -253,8 +299,8 @@ def test_removed_from_their_last_two_workspaces_at_once_they_get_exactly_one(
     """The race the user lock prevents: without it, each removal would count the other's
     membership as still there, and the user would end up in none."""
     bob, carol, ana = sign_up(), sign_up(), sign_up()
-    members.add(bob.workspace_id, ana.email, "viewer")
-    members.add(carol.workspace_id, ana.email, "viewer")
+    members.add(bob.workspace_id, ana.email, "viewer", needs_checked_email=False)
+    members.add(carol.workspace_id, ana.email, "viewer", needs_checked_email=False)
     without_own_workspace(settings, ana)
     made: list[UUID | None] = []
 
@@ -304,7 +350,7 @@ def test_workspaces_lists_your_own_first(
     accounts: AccountStore, members: MemberStore, sign_up: SignUp
 ) -> None:
     ana, bob = sign_up(), sign_up()
-    members.add(bob.workspace_id, ana.email, "viewer")
+    members.add(bob.workspace_id, ana.email, "viewer", needs_checked_email=False)
 
     found = accounts.workspaces(ana.user_id)
 
@@ -318,7 +364,7 @@ def test_a_switch_moves_the_login_and_the_next_refresh_stays_there(
     accounts: AccountStore, members: MemberStore, sign_up: SignUp
 ) -> None:
     ana, bob = sign_up(), sign_up()
-    members.add(bob.workspace_id, ana.email, "viewer")
+    members.add(bob.workspace_id, ana.email, "viewer", needs_checked_email=False)
     token = login(accounts, ana)
 
     new = new_refresh_token()
@@ -361,7 +407,7 @@ def test_a_switch_with_someone_elses_cookie_is_refused(
     accounts: AccountStore, members: MemberStore, sign_up: SignUp
 ) -> None:
     ana, bob = sign_up(), sign_up()
-    members.add(bob.workspace_id, ana.email, "viewer")
+    members.add(bob.workspace_id, ana.email, "viewer", needs_checked_email=False)
     bobs_cookie = login(accounts, bob)
 
     with pytest.raises(NotAuthenticatedError):
@@ -378,7 +424,7 @@ def test_removed_from_a_workspace_the_next_refresh_lands_in_your_own(
     accounts: AccountStore, members: MemberStore, sign_up: SignUp
 ) -> None:
     ana, bob = sign_up(), sign_up()
-    members.add(bob.workspace_id, ana.email, "viewer")
+    members.add(bob.workspace_id, ana.email, "viewer", needs_checked_email=False)
     token = login(accounts, ana)
     new = new_refresh_token()
     accounts.switch(

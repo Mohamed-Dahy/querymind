@@ -3151,6 +3151,11 @@
             "title": "Email",
             "type": "string"
           },
+          "email_checked": {
+            "description": "Whether its owner verified the address (a link sent to it was opened)",
+            "title": "Email Checked",
+            "type": "boolean"
+          },
           "role": {
             "enum": [
               "admin",
@@ -3186,7 +3191,8 @@
           "email",
           "role",
           "row_scope",
-          "added_at"
+          "added_at",
+          "email_checked"
         ],
         "title": "MemberInfo",
         "type": "object"
@@ -6120,7 +6126,7 @@
         ]
       },
       "post": {
-        "description": "Add someone who has signed up to your workspace, with a role. Admins only; audited.",
+        "description": "Add someone who has signed up to your workspace, with a role. When this server sends\nemail, their address must be verified. Admins only; audited.",
         "operationId": "add_member_admin_members_post",
         "requestBody": {
           "content": {
@@ -6181,7 +6187,7 @@
                 }
               }
             },
-            "description": "Already a member"
+            "description": "Already a member, or (when this server sends email) not verified"
           },
           "422": {
             "content": {

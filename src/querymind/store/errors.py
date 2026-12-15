@@ -66,6 +66,11 @@ class AlreadyMemberError(StoreError):
     """The account is already a member of this workspace (5.12). Safe to show."""
 
 
+class EmailNotVerifiedError(StoreError):
+    """This server sends email, and the account's address isn't verified, so it can't be added
+    to a workspace: nobody has proved they own it (audit QM-06). Safe to show."""
+
+
 class LastAdminError(StoreError):
     """The change would leave the workspace with no admin (5.12). Safe to show."""
 
