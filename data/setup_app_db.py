@@ -157,11 +157,13 @@ TABLES = (
         """
         for table in ("conversations", "saved_questions")
     ),
-    # The same words saved once per user, not once for everyone.
+    # The same words saved once per user and workspace (audit QM-05), not once for everyone. A new
+    # name, because CREATE INDEX IF NOT EXISTS keeps an old index of the same name as it was.
     f"DROP INDEX IF EXISTS {SCHEMA}.saved_questions_wording",
+    f"DROP INDEX IF EXISTS {SCHEMA}.saved_questions_wording_per_user",
     f"""
-    CREATE UNIQUE INDEX IF NOT EXISTS saved_questions_wording_per_user
-    ON {SCHEMA}.saved_questions (user_id, md5(question))
+    CREATE UNIQUE INDEX IF NOT EXISTS saved_questions_wording_per_owner
+    ON {SCHEMA}.saved_questions (user_id, workspace_id, md5(question))
     """,
     # --- The audit log (5.5): one row per question, re-run, sign-up, login and logout. ---
     # Users can be deleted; their lines stay (SET NULL), with the email kept as written.
@@ -328,11 +330,12 @@ TABLES = (
     f"ALTER TABLE {SCHEMA}.audit_log ADD COLUMN IF NOT EXISTS cost_usd numeric(12, 6)",
     # 9.1: the question's Langfuse trace id, when tracing is on.
     f"ALTER TABLE {SCHEMA}.audit_log ADD COLUMN IF NOT EXISTS trace_id text",
-    # What the history list sorts by: one user's conversations.
+    # What the history list sorts by: one user's conversations in one workspace (audit QM-05).
     f"DROP INDEX IF EXISTS {SCHEMA}.conversations_list",
+    f"DROP INDEX IF EXISTS {SCHEMA}.conversations_per_user",
     f"""
-    CREATE INDEX IF NOT EXISTS conversations_per_user
-        ON {SCHEMA}.conversations (user_id, pinned DESC, updated_at DESC)
+    CREATE INDEX IF NOT EXISTS conversations_per_owner
+        ON {SCHEMA}.conversations (user_id, workspace_id, pinned DESC, updated_at DESC)
     """,
     # --- Watches (8.1): an answer's checked SQL, re-run on a schedule (scheduler/runner.py). ---
     # Deleting a saved database deletes its watches (they can't run without it). `schedule` is a

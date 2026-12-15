@@ -9,11 +9,16 @@ from fastapi.testclient import TestClient
 
 from querymind.agent.schemas import LearnedExample
 from querymind.api.main import create_app
+from querymind.auth.tokens import AuthUser
 from querymind.cache.answer_cache import CacheScope, MemoryAnswerCache
-from querymind.store.conversations import Owner
-from querymind.store.errors import FeedbackNotFoundError, FeedbackStateError
+from querymind.store.conversations import Owner, SavedTurn
+from querymind.store.errors import (
+    ConversationNotFoundError,
+    FeedbackNotFoundError,
+    FeedbackStateError,
+)
 from querymind.store.feedback import Feedback, Rating, Status
-from tests.auth_helpers import OTHER_USER, TEST_USER, signed_in
+from tests.auth_helpers import OTHER_USER, TEST_OWNER, TEST_USER, signed_in
 from tests.unit.test_watches_api import CONVERSATION, SAVED_SQL, FakeConversations
 from tests.watch_fakes import FakeAudit, FakePipeline, monthly
 
@@ -103,10 +108,11 @@ def client(
     user: object = TEST_USER,
     cache: MemoryAnswerCache | None = None,
     audit: FakeAudit | None = None,
+    store: FakeConversations | None = None,
 ) -> Iterator[TestClient]:
     app = create_app(
         pipeline=FakePipeline(monthly(104)),
-        store=FakeConversations(),  # type: ignore[arg-type]
+        store=store or FakeConversations(),  # type: ignore[arg-type]
         feedback=feedback,  # type: ignore[arg-type]
         answer_cache=cache,
         audit=audit,  # type: ignore[arg-type]
@@ -158,6 +164,30 @@ def test_a_wrong_answer_is_dropped_from_the_answer_cache() -> None:
         assert len(cache.entries) == 1  # a 👍 keeps it
         rate(api, -1)
     assert cache.entries == []
+
+
+class OwnedConversations(FakeConversations):
+    """The conversation is TEST_USER's in their workspace: anyone else gets the store's 404."""
+
+    def get_turn(self, conversation_id: UUID, n: int, *, owner: Owner) -> SavedTurn:
+        if owner != TEST_OWNER:
+            raise ConversationNotFoundError("This conversation doesn't exist.")
+        return super().get_turn(conversation_id, n, owner=owner)
+
+
+def test_a_conversation_from_another_workspace_can_t_be_rated() -> None:
+    # Audit QM-05: the same person, now in another workspace (switched, or removed from the first).
+    elsewhere = AuthUser(
+        user_id=TEST_USER.user_id, workspace_id=OTHER_USER.workspace_id, role="admin",
+        email=TEST_USER.email,
+    )  # fmt: skip
+    feedback, audit = FakeFeedback(), FakeAudit()
+    with client(feedback, user=elsewhere, audit=audit, store=OwnedConversations()) as api:
+        response = rate(api, -1, comment="from elsewhere")
+
+    assert response.json()["error"] == "conversation_not_found"  # type: ignore[attr-defined]
+    assert feedback.items == {}  # never reached the store: no other workspace's queue gets it
+    assert audit.lines == []
 
 
 def test_a_rating_can_be_taken_back() -> None:

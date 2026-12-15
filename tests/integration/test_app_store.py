@@ -186,6 +186,53 @@ def test_setup_can_run_again_and_keeps_what_is_saved(
     assert row == (1,)
 
 
+def test_setup_moves_an_older_database_to_the_per_workspace_indexes(settings: Settings) -> None:
+    """Audit QM-05: CREATE INDEX IF NOT EXISTS keeps an index of the same name as it was, so the
+    new ones have new names. A database set up before them (rebuilt here, then rolled back) gets
+    them, and loses the per-user ones, when the setup runs again."""
+    if settings.app_db_user is None or settings.app_db_password is None:
+        pytest.skip("APP_DB_USER isn't set: no app storage (see .env.example)")
+    with psycopg.connect(settings.admin_conninfo()) as admin:
+        admin.execute(f"DROP INDEX {SCHEMA}.saved_questions_wording_per_owner")
+        admin.execute(f"DROP INDEX {SCHEMA}.conversations_per_owner")
+        admin.execute(
+            f"CREATE UNIQUE INDEX saved_questions_wording_per_user "
+            f"ON {SCHEMA}.saved_questions (user_id, md5(question))"
+        )
+        admin.execute(
+            f"CREATE INDEX conversations_per_user "
+            f"ON {SCHEMA}.conversations (user_id, pinned DESC, updated_at DESC)"
+        )
+        set_up(
+            admin,
+            db_name=settings.postgres_db,
+            user=settings.app_db_user,
+            password=settings.app_db_password.get_secret_value(),
+        )
+        found = admin.execute(
+            "SELECT indexname, indexdef FROM pg_indexes "
+            "WHERE schemaname = %s AND indexname = ANY(%s)",
+            (
+                SCHEMA,
+                [
+                    "saved_questions_wording_per_user",
+                    "conversations_per_user",
+                    "saved_questions_wording_per_owner",
+                    "conversations_per_owner",
+                ],
+            ),
+        ).fetchall()
+        admin.rollback()
+
+    indexes: dict[str, str] = dict(found)
+    assert set(indexes) == {"saved_questions_wording_per_owner", "conversations_per_owner"}
+    assert "(user_id, workspace_id, md5(question))" in indexes["saved_questions_wording_per_owner"]
+    assert (
+        "(user_id, workspace_id, pinned DESC, updated_at DESC)"
+        in (indexes["conversations_per_owner"])
+    )
+
+
 # --- Rows stay out ------------------------------------------------------------------------------
 
 
@@ -428,6 +475,67 @@ def test_lists_and_saved_questions_are_per_user(
     # The same words, saved by someone else, are their own row.
     theirs = store.add_saved_question(mine.question, owner=other_owner)
     assert theirs.id != mine.id
+
+
+# --- One user, two workspaces (audit QM-05) -----------------------------------------------------
+# `owner_elsewhere` is the same person in another workspace: what they see there after switching,
+# or after an admin removed them from the first one. Nothing of the first workspace.
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_your_own_conversation_from_another_workspace_reads_as_missing(
+    store: ConversationStore,
+    owner: Owner,
+    owner_elsewhere: Owner,
+    conversation: UUID,
+    action: Any,
+) -> None:
+    save(store, owner, conversation)
+
+    with pytest.raises(ConversationNotFoundError):
+        action(store, owner_elsewhere, conversation)
+    assert store.get(conversation, owner=owner).saved_turns  # still there, untouched
+
+
+def test_a_conversation_from_another_workspace_is_never_taken_as_new(
+    store: ConversationStore, owner: Owner, owner_elsewhere: Owner, conversation: UUID
+) -> None:
+    # Taken as new, a follow-up there would load this conversation's turns as the agent's memory.
+    save(store, owner, conversation)
+
+    assert store.database_of(conversation, owner=owner) == (True, None)
+    with pytest.raises(ConversationNotFoundError):
+        store.database_of(conversation, owner=owner_elsewhere)
+    assert store.database_of(uuid4(), owner=owner_elsewhere) == (False, None)  # a new id is new
+
+
+def test_a_turn_cant_be_added_from_another_workspace(
+    store: ConversationStore, owner: Owner, owner_elsewhere: Owner, conversation: UUID
+) -> None:
+    save(store, owner, conversation)
+
+    # A 404 like a stranger's id, not the 409 "about another database" of your own conversation.
+    with pytest.raises(ConversationNotFoundError):
+        save(store, owner_elsewhere, conversation, "Follow-up from elsewhere")
+    assert len(store.get(conversation, owner=owner).saved_turns) == 1
+
+
+def test_lists_and_saved_questions_are_per_workspace(
+    store: ConversationStore, owner: Owner, owner_elsewhere: Owner, conversation: UUID
+) -> None:
+    table = f"table_{uuid4().hex}"
+    save_using(store, owner, conversation, "Top customers?", [table])
+    mine = store.add_saved_question(f"Mine? {uuid4()}", owner=owner)
+
+    assert store.list_conversations(owner=owner_elsewhere, limit=100) == ([], False)
+    assert store.recent_questions_using(table, limit=5, owner=owner_elsewhere) == []
+    assert store.list_saved_questions(owner=owner_elsewhere) == []
+    store.remove_saved_question(mine.id, owner=owner_elsewhere)  # not this workspace's: kept
+    assert mine.id in {q.id for q in store.list_saved_questions(owner=owner)}
+    # The same words saved in the other workspace are a row of their own (the unique index).
+    there = store.add_saved_question(mine.question, owner=owner_elsewhere)
+    assert there.id != mine.id
+    assert [q.id for q in store.list_saved_questions(owner=owner_elsewhere)] == [there.id]
 
 
 def test_an_owner_has_to_be_a_real_account(store: ConversationStore, conversation: UUID) -> None:

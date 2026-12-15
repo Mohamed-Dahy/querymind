@@ -29,6 +29,7 @@ from querymind.db.connection import AppConnect, connect_app
 from querymind.db.errors import DatabaseUnavailableError
 from querymind.store.conversations import Owner
 from querymind.store.errors import (
+    ConversationNotFoundError,
     FeedbackNotFoundError,
     FeedbackStateError,
     StoreUnavailableError,
@@ -94,39 +95,51 @@ class FeedbackStore:
         comment: str | None,
         connection_id: UUID | None,
     ) -> Feedback:
-        """Rate one of the owner's turns (the caller checked it is theirs and an answer). A
-        new rating replaces theirs and goes back to the review queue."""
+        """Rate one of the owner's turns (the caller checked it is an answer). A new rating
+        replaces theirs and goes back to the review queue.
+
+        The rating goes in only if the conversation is this owner's, in this workspace (audit
+        QM-05): the route checks that first, and this keeps it true for any other caller. So a
+        rating always lands in its own workspace's review queue.
+
+        Raises:
+            ConversationNotFoundError: not this owner's conversation (nothing is saved).
+        """
         with self._transaction() as conn:
             row = conn.execute(
                 """
                 INSERT INTO querymind_app.feedback
                     (conversation_id, n, user_id, workspace_id, connection_id, rating, comment)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                SELECT c.id, %(n)s, c.user_id, c.workspace_id, %(connection)s, %(rating)s,
+                       %(comment)s
+                FROM querymind_app.conversations AS c
+                WHERE c.id = %(id)s AND c.user_id = %(user)s AND c.workspace_id = %(workspace)s
                 ON CONFLICT (conversation_id, n, user_id) DO UPDATE
                 SET rating = EXCLUDED.rating, comment = EXCLUDED.comment, status = 'new',
                     reviewed_by = NULL, created_at = now()
                 RETURNING id
                 """,
-                (
-                    conversation_id,
-                    n,
-                    owner.user_id,
-                    owner.workspace_id,
-                    connection_id,
-                    rating,
-                    (comment or None) and comment[:COMMENT_MAX],
-                ),
+                {
+                    "id": conversation_id,
+                    "n": n,
+                    "user": owner.user_id,
+                    "workspace": owner.workspace_id,
+                    "connection": connection_id,
+                    "rating": rating,
+                    "comment": (comment or None) and comment[:COMMENT_MAX],
+                },
             ).fetchone()
-            assert row is not None  # RETURNING always gives the row
+            if row is None:  # the SELECT found no conversation of this owner
+                raise ConversationNotFoundError("This conversation doesn't exist.")
             return self._one(conn, owner.workspace_id, row[0])
 
     def unrate(self, owner: Owner, conversation_id: UUID, n: int) -> None:
-        """Take a rating back. Already gone is fine."""
+        """Take a rating back. Already gone (or not this owner's) is fine."""
         with self._transaction() as conn:
             conn.execute(
                 "DELETE FROM querymind_app.feedback "
-                "WHERE conversation_id = %s AND n = %s AND user_id = %s",
-                (conversation_id, n, owner.user_id),
+                "WHERE conversation_id = %s AND n = %s AND user_id = %s AND workspace_id = %s",
+                (conversation_id, n, owner.user_id, owner.workspace_id),
             )
 
     def ratings(self, owner: Owner, conversation_id: UUID) -> dict[int, Feedback]:
@@ -135,8 +148,9 @@ class FeedbackStore:
             rows = (
                 conn.cursor(row_factory=class_row(Feedback))
                 .execute(
-                    _FEEDBACK + " WHERE f.conversation_id = %s AND f.user_id = %s",
-                    (conversation_id, owner.user_id),
+                    _FEEDBACK
+                    + " WHERE f.conversation_id = %s AND f.user_id = %s AND f.workspace_id = %s",
+                    (conversation_id, owner.user_id, owner.workspace_id),
                 )
                 .fetchall()
             )

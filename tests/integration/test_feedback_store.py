@@ -10,7 +10,11 @@ import pytest
 
 from querymind.config import Settings
 from querymind.store.conversations import ConversationStore, Owner
-from querymind.store.errors import FeedbackNotFoundError, FeedbackStateError
+from querymind.store.errors import (
+    ConversationNotFoundError,
+    FeedbackNotFoundError,
+    FeedbackStateError,
+)
 from querymind.store.feedback import FeedbackStore
 
 pytestmark = pytest.mark.integration
@@ -84,3 +88,22 @@ def test_an_approved_example_is_found_by_its_words_in_its_workspace_only(
 
     assert feedback.remove_example(owner.workspace_id, example.id) is not None
     assert feedback.examples(owner.workspace_id) == []
+
+
+def test_a_rating_stays_in_the_workspace_of_its_conversation(
+    stores: tuple[ConversationStore, FeedbackStore], owner: Owner, owner_elsewhere: Owner
+) -> None:
+    """Audit QM-05: the same user, in another workspace, can't rate this conversation (it would
+    reach that workspace's review queue), see their rating of it, or take that rating back."""
+    conversations, feedback = stores
+    conversation = saved_answer(conversations, owner, "How many orders in 1997?")
+    mine = feedback.rate(owner, conversation, 1, rating=1, comment=None, connection_id=None)
+
+    with pytest.raises(ConversationNotFoundError):
+        feedback.rate(owner_elsewhere, conversation, 1, rating=-1, comment="x", connection_id=None)
+    assert feedback.for_review(owner_elsewhere.workspace_id) == []
+    assert feedback.ratings(owner_elsewhere, conversation) == {}
+    feedback.unrate(owner_elsewhere, conversation, 1)  # not this workspace's: nothing happens
+    assert [(f.id, f.rating) for f in feedback.ratings(owner, conversation).values()] == [
+        (mine.id, 1)
+    ]
