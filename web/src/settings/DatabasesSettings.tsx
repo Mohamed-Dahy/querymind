@@ -156,8 +156,17 @@ function DatabaseList({ connections, admin, hasKey, focusAfterDelete }: Database
 }
 
 /**
- * One database: where it is, when it was last found safe, the admin's two actions, and its
- * onboarding (U7.1c): progress for admins, a link to its descriptions for the other roles.
+ * Where a database is and which login reads it: `user@host:port/dbname`. Null for the roles
+ * other than admin, whom the API doesn't tell (audit QM-08).
+ */
+function whereOf({ user, host, port, dbname }: ConnectionInfo): string | null {
+  if (user == null || host == null || port == null || dbname == null) return null
+  return `${user}@${host}:${port}/${dbname}`
+}
+
+/**
+ * One database: where it is (admins only), when it was last found safe, the admin's two actions,
+ * and its onboarding (U7.1c): progress for admins, a link to its descriptions for the other roles.
  */
 function DatabaseRow({
   connection,
@@ -177,6 +186,7 @@ function DatabaseRow({
   const nameId = useId()
   const errorId = useId()
   const sslLabel = SSL_MODES.find(({ value }) => value === connection.sslmode)?.label
+  const where = whereOf(connection)
 
   async function testAgain() {
     setTesting(true)
@@ -206,10 +216,12 @@ function DatabaseRow({
             {connection.name}
           </p>
           <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
-            <dt className="text-fg-muted">Where</dt>
-            <dd className="font-mono break-all">
-              {connection.user}@{connection.host}:{connection.port}/{connection.dbname}
-            </dd>
+            {where !== null && (
+              <>
+                <dt className="text-fg-muted">Where</dt>
+                <dd className="font-mono break-all">{where}</dd>
+              </>
+            )}
             <dt className="text-fg-muted">Connection</dt>
             <dd>{sslLabel ?? connection.sslmode}</dd>
             <dt className="text-fg-muted">Checked</dt>

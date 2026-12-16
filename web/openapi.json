@@ -1489,7 +1489,7 @@
         "type": "object"
       },
       "ConnectionInfo": {
-        "description": "A saved database, as the API shows it. There is no field for the password.",
+        "description": "A saved database, as the API shows it. There is no field for the password.\n\nWhere it is (host, port, database) and which login reads it are for admins only (audit QM-08):\nthe other roles pick a database by name, and an address plus a login name is half of what an\nattacker needs to try that database directly.",
         "properties": {
           "checked_at": {
             "description": "When it was last found reachable and read-only",
@@ -1503,12 +1503,28 @@
             "type": "string"
           },
           "dbname": {
-            "title": "Dbname",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Admins only: null for the other roles",
+            "title": "Dbname"
           },
           "host": {
-            "title": "Host",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Admins only: null for the other roles",
+            "title": "Host"
           },
           "id": {
             "format": "uuid",
@@ -1520,8 +1536,16 @@
             "type": "string"
           },
           "port": {
-            "title": "Port",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Admins only: null for the other roles",
+            "title": "Port"
           },
           "sslmode": {
             "enum": [
@@ -1534,17 +1558,21 @@
             "type": "string"
           },
           "user": {
-            "title": "User",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Admins only: null for the other roles",
+            "title": "User"
           }
         },
         "required": [
           "id",
           "name",
-          "host",
-          "port",
-          "dbname",
-          "user",
           "sslmode",
           "checked_at",
           "created_at"
@@ -7939,7 +7967,7 @@
     },
     "/connections": {
       "get": {
-        "description": "The workspace's own databases, by name. Passwords are never shown.",
+        "description": "The workspace's own databases, by name. Passwords are never shown, and where each one is\n(host, port, database, login) only to admins.",
         "operationId": "list_connections_connections_get",
         "responses": {
           "200": {

@@ -118,6 +118,7 @@ import {
   saveMockKey,
   testMockConnection,
   TOO_MANY_TRIES_KEY,
+  withoutAddress,
 } from './settings'
 
 // The paths the browser calls. MSW answers before Vite's proxy, so the /api prefix is still there.
@@ -584,8 +585,12 @@ export const handlers = [
     deleteMockKey()
     return new HttpResponse(null, { status: 204 })
   }),
-  // Settings: the workspace's own databases (U7.1b part 2). Every member may list them.
-  http.get(CONNECTIONS_URL, () => HttpResponse.json(loadMockConnections())),
+  // Settings: the workspace's own databases (U7.1b part 2). Every member may list them; only
+  // admins see where each one is and its login (audit QM-08).
+  http.get(CONNECTIONS_URL, () => {
+    const all = loadMockConnections()
+    return HttpResponse.json(currentMockUser().role === 'admin' ? all : all.map(withoutAddress))
+  }),
   http.post(CONNECTIONS_URL, async ({ request }) => {
     if (currentMockUser().role !== 'admin') return apiError('forbidden')
     const body = (await request.json()) as SaveConnectionRequest

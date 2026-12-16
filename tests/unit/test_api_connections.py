@@ -12,7 +12,7 @@ from pydantic import SecretStr
 from querymind.api import connections as connection_routes
 from querymind.api.main import create_app
 from querymind.api.ratelimit import RateLimits
-from querymind.auth.tokens import AuthUser
+from querymind.auth.tokens import AuthUser, Role
 from querymind.db.errors import RemoteUnreachableError, WritableLoginError
 from querymind.db.remote import ConnectionSpec
 from querymind.store.audit import AuditEntry
@@ -201,6 +201,37 @@ def test_only_an_admin_can_add_test_or_delete(checks: list[object]) -> None:
         assert client.post(f"/connections/{saved.id}/test").status_code == 403
         assert client.delete(f"/connections/{saved.id}").status_code == 403
         assert client.get("/connections").status_code == 200  # but may see them
+
+
+ADDRESS = ("host", "port", "dbname", "user")
+
+
+@pytest.mark.parametrize("role", ["analyst", "viewer"])
+def test_only_an_admin_sees_where_a_database_is_and_its_login(role: Role) -> None:
+    # Audit QM-08: the other roles pick a database by name; its address and login are an
+    # attacker's first step towards it.
+    store = MemoryConnections()
+    store.save(
+        TEST_USER.workspace_id,
+        "Sales",
+        ConnectionSpec(host="db.example.com", dbname="sales", user="reader"),
+        SecretStr(PASSWORD),
+    )
+    member = AuthUser(
+        user_id=uuid4(), workspace_id=TEST_USER.workspace_id, role=role, email="m@x.com"
+    )
+    app = signed_in(app_with(store))  # TEST_USER, an admin
+    with TestClient(app) as client:
+        [as_admin] = client.get("/connections").json()
+        signed_in(app, member)
+        response = client.get("/connections")
+
+    assert [as_admin[field] for field in ADDRESS] == ["db.example.com", 5432, "sales", "reader"]
+    [as_member] = response.json()
+    assert [as_member[field] for field in ADDRESS] == [None, None, None, None]
+    assert (as_member["name"], as_member["sslmode"]) == ("Sales", "verify-full")
+    for value in ("db.example.com", "reader"):
+        assert value not in response.text
 
 
 def test_the_same_name_twice_is_a_409(checks: list[object]) -> None:

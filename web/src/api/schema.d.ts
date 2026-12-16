@@ -540,7 +540,8 @@ export interface paths {
         };
         /**
          * List Connections
-         * @description The workspace's own databases, by name. Passwords are never shown.
+         * @description The workspace's own databases, by name. Passwords are never shown, and where each one is
+         *     (host, port, database, login) only to admins.
          */
         get: operations["list_connections_connections_get"];
         put?: never;
@@ -1722,6 +1723,10 @@ export interface components {
         /**
          * ConnectionInfo
          * @description A saved database, as the API shows it. There is no field for the password.
+         *
+         *     Where it is (host, port, database) and which login reads it are for admins only (audit QM-08):
+         *     the other roles pick a database by name, and an address plus a login name is half of what an
+         *     attacker needs to try that database directly.
          */
         ConnectionInfo: {
             /**
@@ -1735,10 +1740,16 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
-            /** Dbname */
-            dbname: string;
-            /** Host */
-            host: string;
+            /**
+             * Dbname
+             * @description Admins only: null for the other roles
+             */
+            dbname?: string | null;
+            /**
+             * Host
+             * @description Admins only: null for the other roles
+             */
+            host?: string | null;
             /**
              * Id
              * Format: uuid
@@ -1746,15 +1757,21 @@ export interface components {
             id: string;
             /** Name */
             name: string;
-            /** Port */
-            port: number;
+            /**
+             * Port
+             * @description Admins only: null for the other roles
+             */
+            port?: number | null;
             /**
              * Sslmode
              * @enum {string}
              */
             sslmode: "verify-full" | "require" | "prefer" | "disable";
-            /** User */
-            user: string;
+            /**
+             * User
+             * @description Admins only: null for the other roles
+             */
+            user?: string | null;
         };
         /**
          * Contributor

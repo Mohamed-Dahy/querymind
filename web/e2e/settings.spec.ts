@@ -174,7 +174,9 @@ test('a viewer sees the databases, read-only', async ({ page }) => {
   })
   await page.goto('/settings/databases')
 
-  await expect(page.getByRole('listitem', { name: 'Sales' })).toBeVisible()
+  const row = page.getByRole('listitem', { name: 'Sales' })
+  await expect(row).toBeVisible()
+  await expect(row).not.toContainText('db.example.com') // audit QM-08: admins only
   await expect(page.getByRole('form')).toHaveCount(0)
   await expect(page.getByRole('button', { name: /Delete|Test again/ })).toHaveCount(0)
 })
