@@ -75,6 +75,12 @@ services:
       # which is only our containers (the API has no published port). nginx sets that header to
       # the real client, never appends to it (web/nginx/default.conf.template).
       FORWARDED_ALLOW_IPS: "*"
+      # Audit QM-09: the API never needs the database's superuser, so it doesn't get it (only db
+      # and setup do). Compose can't drop a variable env_file brings, so it is blanked here, and
+      # config.py reads empty as not set. Anyone who breaks into the API process finds no admin
+      # password to take.
+      POSTGRES_ADMIN_USER: ""
+      POSTGRES_ADMIN_PASSWORD: ""
     # No `ports:`: the only way in is through nginx.
     depends_on:
       setup:

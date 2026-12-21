@@ -48,9 +48,11 @@ class Settings(BaseSettings):
     postgres_host: str
     postgres_port: int = Field(gt=0, le=65535)
     postgres_db: str
-    # Superuser: setup and seeding only. The agent must never connect with it.
-    postgres_admin_user: str
-    postgres_admin_password: SecretStr
+    # Superuser: the setup and seed scripts only (data/, scripts/build_index.py). Optional (audit
+    # QM-09): the API and the scheduler never need it, so a server doesn't have to hold it. Both
+    # or neither; empty = not set (the production compose blanks them for the API).
+    postgres_admin_user: str | None = None
+    postgres_admin_password: SecretStr | None = None
     # Read-only role the agent connects with.
     analyst_ro_user: str
     analyst_ro_password: SecretStr
@@ -212,6 +214,13 @@ class Settings(BaseSettings):
         """`JWT_SECRET=` (as in .env.example) means not set: scripts still run, the API won't."""
         return None if isinstance(value, str) and not value.strip() else value
 
+    @field_validator("postgres_admin_user", "postgres_admin_password", mode="before")
+    @classmethod
+    def _empty_admin_is_unset(cls, value: object) -> object:
+        """`POSTGRES_ADMIN_PASSWORD=` means not set. Docker Compose can't remove a variable that
+        `env_file` brings, only override it with an empty value (docker-compose.prod.yml)."""
+        return None if isinstance(value, str) and not value.strip() else value
+
     @field_validator("secrets_key", mode="before")
     @classmethod
     def _secret_keys_list(cls, value: object) -> object:
@@ -246,7 +255,11 @@ class Settings(BaseSettings):
         """Both or neither, never a role the agent or the setup scripts use; a pool that fits."""
         if (self.app_db_user is None) != (self.app_db_password is None):
             raise ValueError("APP_DB_USER and APP_DB_PASSWORD must be set together")
-        if self.app_db_user in (self.analyst_ro_user, self.postgres_admin_user):
+        if (self.postgres_admin_user is None) != (self.postgres_admin_password is None):
+            raise ValueError("POSTGRES_ADMIN_USER and POSTGRES_ADMIN_PASSWORD must be set together")
+        # Only the roles that are set: two unset ones (None) aren't "the same role".
+        taken = {role for role in (self.analyst_ro_user, self.postgres_admin_user) if role}
+        if self.app_db_user is not None and self.app_db_user in taken:
             raise ValueError("APP_DB_USER must be a role of its own, not the agent's or admin's")
         if self.app_pool_min_size > self.app_pool_max_size:
             raise ValueError("APP_POOL_MIN_SIZE can't be larger than APP_POOL_MAX_SIZE")
@@ -293,7 +306,17 @@ class Settings(BaseSettings):
         return self._conninfo(self.analyst_ro_user, self.analyst_ro_password)
 
     def admin_conninfo(self) -> str:
-        """Connection string for the admin role. Setup scripts only."""
+        """Connection string for the admin role. Setup and seed scripts only.
+
+        Raises:
+            ConfigError: POSTGRES_ADMIN_USER / POSTGRES_ADMIN_PASSWORD aren't set (the API runs
+                without them, audit QM-09; the scripts that create roles and tables need them).
+        """
+        if self.postgres_admin_user is None or self.postgres_admin_password is None:
+            raise ConfigError(
+                "POSTGRES_ADMIN_USER and POSTGRES_ADMIN_PASSWORD are not set: the setup and seed "
+                "scripts need the database's admin role (.env.example). The API doesn't."
+            )
         return self._conninfo(self.postgres_admin_user, self.postgres_admin_password)
 
     def require_logins(self) -> SecretStr:

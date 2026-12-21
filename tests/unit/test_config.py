@@ -56,7 +56,8 @@ def test_missing_required_variables_fail_with_their_names(clean_env: pytest.Monk
     with pytest.raises(ConfigError) as exc_info:
         load_settings(env_file=None)
     message = str(exc_info.value)
-    assert "POSTGRES_ADMIN_PASSWORD: missing" in message
+    assert "ANALYST_RO_PASSWORD: missing" in message
+    assert "POSTGRES_ADMIN" not in message  # optional since audit QM-09
     assert "LLM_PROVIDER: missing" in message
     assert ".env.example" in message
 
@@ -145,6 +146,66 @@ def test_conninfo_uses_the_right_role(valid_env: pytest.MonkeyPatch) -> None:
     assert "user=admin" in admin
     assert "port=5433" in readonly
     assert "dbname=northwind" in readonly
+
+
+# --- The admin role is for the setup scripts only (audit QM-09) --------------------------------
+
+
+def test_settings_load_without_the_admin_role(valid_env: pytest.MonkeyPatch) -> None:
+    # What the API's container has: no superuser login at all (and here no app role either:
+    # two unset roles are not "the same role").
+    valid_env.delenv("POSTGRES_ADMIN_USER")
+    valid_env.delenv("POSTGRES_ADMIN_PASSWORD")
+
+    settings = load_settings(env_file=None)
+
+    assert (settings.postgres_admin_user, settings.postgres_admin_password) == (None, None)
+    assert "user=analyst_ro" in settings.readonly_conninfo()  # the agent's role still works
+
+
+def test_blank_admin_values_mean_not_set(valid_env: pytest.MonkeyPatch) -> None:
+    # docker-compose.prod.yml can only blank them for the API (env_file brings them).
+    valid_env.setenv("POSTGRES_ADMIN_USER", "")
+    valid_env.setenv("POSTGRES_ADMIN_PASSWORD", " ")
+
+    settings = load_settings(env_file=None)
+
+    assert (settings.postgres_admin_user, settings.postgres_admin_password) == (None, None)
+
+
+def test_without_the_admin_role_the_scripts_get_a_clear_error(
+    valid_env: pytest.MonkeyPatch,
+) -> None:
+    valid_env.setenv("POSTGRES_ADMIN_USER", "")
+    valid_env.setenv("POSTGRES_ADMIN_PASSWORD", "")
+    settings = load_settings(env_file=None)
+
+    with pytest.raises(ConfigError, match="POSTGRES_ADMIN_USER and POSTGRES_ADMIN_PASSWORD"):
+        settings.admin_conninfo()
+
+
+@pytest.mark.parametrize("name", ["POSTGRES_ADMIN_USER", "POSTGRES_ADMIN_PASSWORD"])
+def test_the_admin_role_needs_both_settings(valid_env: pytest.MonkeyPatch, name: str) -> None:
+    valid_env.delenv(name)
+
+    with pytest.raises(ConfigError, match="set together") as info:
+        load_settings(env_file=None)
+    assert "admin-secret" not in str(info.value)
+
+
+def test_the_api_starts_without_the_admin_role(valid_env: pytest.MonkeyPatch) -> None:
+    # Everything the API itself asks of its settings at start, with no superuser login.
+    valid_env.delenv("POSTGRES_ADMIN_USER")
+    valid_env.delenv("POSTGRES_ADMIN_PASSWORD")
+    valid_env.setenv("APP_DB_USER", "qm_app")
+    valid_env.setenv("APP_DB_PASSWORD", "secret-app")
+    valid_env.setenv("JWT_SECRET", "x" * 32)
+    valid_env.setenv("SECRETS_KEY", Fernet.generate_key().decode())
+    settings = load_settings(env_file=None)
+
+    settings.require_logins()
+    settings.require_secrets_keys()
+    assert "user=qm_app" in settings.app_conninfo()
 
 
 def test_reads_values_from_env_file(clean_env: pytest.MonkeyPatch, tmp_path: Path) -> None:

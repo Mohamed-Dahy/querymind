@@ -232,6 +232,13 @@ jobs:
       - name: Smoke test through nginx (routes, headers, caching, a sign-up)
         run: bash scripts/prod_smoke.sh
 
+      # Audit QM-09: the API (healthy above, so it started without them) holds no superuser login.
+      # `test -z` only checks: nothing is printed, even if one were there.
+      - name: The API holds no database superuser password
+        run: >-
+          docker compose -f docker-compose.prod.yml exec -T api
+          sh -c 'test -z "${POSTGRES_ADMIN_USER:-}" && test -z "${POSTGRES_ADMIN_PASSWORD:-}"'
+
       - name: Show the containers' logs (failed runs only)
         if: failure()
         run: docker compose -f docker-compose.prod.yml logs --no-color
