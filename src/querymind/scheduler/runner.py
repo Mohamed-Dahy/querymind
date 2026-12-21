@@ -12,8 +12,14 @@ Each run, in order:
 3. **What it means.** An *alert* takes each line of the chart (sorted by time) and asks
    `insights/anomaly.py` whether the newest point is unusual; only then is there an inbox item.
    A *report* always writes one: `insights/report.py`'s sentence.
-4. **Records.** How it went on the watch (`record_run`), and one `watch_ran` line in the audit
-   log (CLAUDE.md §8.7: every SQL that runs is audited, scheduled or not).
+4. **Records.** One `watch_ran` line in the audit log (CLAUDE.md §8.7: every SQL that runs is
+   audited, scheduled or not), then the inbox item, the email and how it went on the watch
+   (`record_run`).
+
+The audit line comes first, as soon as the SQL has run and its outcome is worked out (audit
+QM-11), and each step after it is guarded on its own: a store that fails, a mail server that
+refuses, or a watch name the email header can't hold never cost the run its audit line, and
+one failing step doesn't skip the others.
 
 A failed run counts; after MAX_FAILURES in a row the watch pauses, with a note in the inbox, so a
 broken watch doesn't fail every hour forever. Any success resets the count.
@@ -21,6 +27,7 @@ broken watch doesn't fail every hour forever. Any success resets the count.
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
@@ -37,10 +44,9 @@ from querymind.insights.anomaly import Verdict, detect
 from querymind.insights.change import format_number
 from querymind.insights.charts import ChartSpec, line_points, pick_chart
 from querymind.insights.report import describe_report
-from querymind.scheduler.mailer import Mailer, MailError
+from querymind.scheduler.mailer import Mailer
 from querymind.store.accounts import Account
 from querymind.store.audit import AuditEntry, AuditStore
-from querymind.store.errors import StoreError
 from querymind.store.row_scope import RowScopeStore
 from querymind.store.table_access import TableAccessStore
 from querymind.store.watches import ItemKind, Watch
@@ -87,6 +93,27 @@ class FindsAccounts(Protocol):
     """The owner's account today (store/accounts.py AccountStore, or a test fake)."""
 
     def account(self, user_id: UUID, workspace_id: UUID) -> Account | None: ...
+
+
+@dataclass(frozen=True)
+class _Item:
+    """An inbox item to write."""
+
+    kind: ItemKind
+    title: str
+    body: str
+    numbers: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    """What a run found, worked out before anything is written."""
+
+    status: str
+    fired: bool = False
+    value: float | None = None
+    item: _Item | None = None
+    email: tuple[str, str] | None = None  # (subject, line)
 
 
 @dataclass(frozen=True)
@@ -154,45 +181,55 @@ class WatchRunner:
         except Exception as exc:
             return self._failed(watch, user, now, exc, started)
 
-        chart = pick_chart(result)
-        value: float | None = None
-        fired = False
-        if watch.kind == "alert":
-            status, fired, email = self._check(watch, result, chart)
-            if email is not None:
-                self._email(watch, user, f"Unusual value: {watch.name}", email)
-        else:
-            report = describe_report(watch.name, result, chart, previous=watch.last_value)
-            self._watches.add_item(
-                watch,
-                kind="report",
-                title=watch.name,
-                body=report.headline,
-                numbers={"value": report.value},
-            )
-            status, value = report.headline, report.value
-            self._email(watch, user, watch.name, report.short)
-        self._watches.record_run(watch.id, at=now, status=status, failures=0, value=value)
+        # The SQL ran: from here nothing may cost it its audit line (§8.7, audit QM-11).
+        try:
+            outcome = self._outcome(watch, result)
+        except Exception:  # a bug in reading the rows: the run still happened
+            logger.exception("watch result not checked", extra={"watch_id": str(watch.id)})
+            outcome = _Outcome(status="Ran, but its result couldn't be checked.")
         self._write_audit(
             watch,
             user,
             outcome="ok",
             started=started,
             row_count=result.row_count,
-            detail=f"{watch.name}: {status}",
+            detail=f"{watch.name}: {outcome.status}",
         )
-        return RunResult(status=status, fired=fired)
+        item, email = outcome.item, outcome.email
+        if item is not None:
+            self._safely("inbox item", watch, lambda: self._add_item(watch, item))
+        if email is not None:
+            self._safely("email", watch, lambda: self._email(watch, user, *email))
+        self._safely(
+            "run record",
+            watch,
+            lambda: self._watches.record_run(
+                watch.id, at=now, status=outcome.status, failures=0, value=outcome.value
+            ),
+        )
+        return RunResult(status=outcome.status, fired=outcome.fired)
 
-    def _check(
-        self, watch: Watch, result: QueryResult, chart: ChartSpec
-    ) -> tuple[str, bool, str | None]:
-        """An alert: is the newest point of any line unusual? Returns (status, fired, the email's
-        line when it fired)."""
+    def _outcome(self, watch: Watch, result: QueryResult) -> _Outcome:
+        """What the fresh rows say. Writes nothing (the caller does, after the audit line)."""
+        chart = pick_chart(result)
+        if watch.kind == "alert":
+            return self._check(watch, result, chart)
+        report = describe_report(watch.name, result, chart, previous=watch.last_value)
+        return _Outcome(
+            status=report.headline,
+            value=report.value,
+            item=_Item("report", watch.name, report.headline, {"value": report.value}),
+            email=(watch.name, report.short),
+        )
+
+    def _check(self, watch: Watch, result: QueryResult, chart: ChartSpec) -> _Outcome:
+        """An alert: is the newest point of any line unusual? Only then an inbox item and an
+        email line."""
         if chart.kind != "line":
-            return "Nothing to check: the answer is no longer a line over time.", False, None
+            return _Outcome("Nothing to check: the answer is no longer a line over time.")
         if result.truncated:
             # The row limit may have cut off the newest points: checking the rest would be wrong.
-            return "Too many rows to check: the row limit cut off the newest points.", False, None
+            return _Outcome("Too many rows to check: the row limit cut off the newest points.")
         verdicts: list[tuple[str, str, Verdict]] = []
         for column in chart.series:
             points = line_points(result, chart, column)
@@ -200,14 +237,13 @@ class WatchRunner:
             verdicts.append((result.columns[column], newest, detect(points)))
         unusual = [(name, at, v) for name, at, v in verdicts if v.fired]
         if not unusual:
-            return f"Normal: {verdicts[0][2].reason}", False, None
+            return _Outcome(f"Normal: {verdicts[0][2].reason}")
         body = " ".join(f"{name} on {at}: {v.reason}" for name, at, v in unusual)
-        self._watches.add_item(
-            watch,
-            kind="anomaly",
-            title=f"Unusual: {watch.name}",
-            body=body,
-            numbers={
+        item = _Item(
+            "anomaly",
+            f"Unusual: {watch.name}",
+            body,
+            {
                 "findings": [
                     {
                         "column": name,
@@ -228,27 +264,44 @@ class WatchRunner:
             f"{format_number(v.expected or 0)}."
             for name, _, v in unusual
         )
-        return f"Unusual value: {body}", True, email
+        return _Outcome(
+            f"Unusual value: {body}",
+            fired=True,
+            item=item,
+            email=(f"Unusual value: {watch.name}", email),
+        )
+
+    def _add_item(self, watch: Watch, item: _Item) -> None:
+        self._watches.add_item(
+            watch, kind=item.kind, title=item.title, body=item.body, numbers=item.numbers
+        )
 
     def _email(self, watch: Watch, user: AuthUser, subject: str, line: str) -> None:
         """Email the owner, when the watch asks for it, email is on, and their address is
-        checked (8.3). A failure is logged: the inbox item is already written."""
+        checked (8.3). Called through `_safely`: a failure is logged, the inbox has the item."""
         if not watch.email or self._mailer is None or not self._mailer.enabled:
             return
+        if self._emails is None or self._emails.checked(user.user_id) is None:
+            return
+        self._mailer.send(
+            user.email,
+            subject,
+            f"{line}\n\n"
+            f"See it in QueryMind: {self._app_base_url}/alerts\n\n"
+            f'You get this because you asked QueryMind to watch "{watch.name}". '
+            "To stop it, delete the watch on the Alerts page.\n",
+        )
+
+    @staticmethod
+    def _safely(step: str, watch: Watch, do: Callable[[], None]) -> None:
+        """One step after the audit line: a failure is logged and the run goes on (audit QM-11).
+        Any exception: a store down, a mail server refusing, a header the name can't go in."""
         try:
-            if self._emails is None or self._emails.checked(user.user_id) is None:
-                return
-            self._mailer.send(
-                user.email,
-                subject,
-                f"{line}\n\n"
-                f"See it in QueryMind: {self._app_base_url}/alerts\n\n"
-                f'You get this because you asked QueryMind to watch "{watch.name}". '
-                "To stop it, delete the watch on the Alerts page.\n",
-            )
-        except (MailError, StoreError) as exc:
+            do()
+        except Exception as exc:
             logger.warning(
-                "watch email not sent", extra={"watch_id": str(watch.id), "error": str(exc)}
+                f"watch {step} not written",
+                extra={"watch_id": str(watch.id), "error": type(exc).__name__},
             )
 
     def _failed(
@@ -260,16 +313,7 @@ class WatchRunner:
         status = f"Failed: {body.message}"
         paused = failures >= MAX_FAILURES
         reason = f"Paused after {failures} failed runs in a row. Last: {body.message}"
-        self._watches.record_run(
-            watch.id,
-            at=now,
-            status=status,
-            failures=failures,
-            paused_reason=reason if paused else None,
-        )
-        if paused:
-            self._watches.add_item(watch, kind="paused", title=f"Paused: {watch.name}", body=reason)
-        line = audit_trail.for_error(
+        line = audit_trail.for_error(  # first: the steps below may fail too (audit QM-11)
             exc,
             action="watch_ran",
             user=user,
@@ -279,15 +323,25 @@ class WatchRunner:
             connection_id=watch.connection_id,
         )
         audit_trail.write(self._audit, line)
+        self._safely(
+            "run record",
+            watch,
+            lambda: self._watches.record_run(
+                watch.id,
+                at=now,
+                status=status,
+                failures=failures,
+                paused_reason=reason if paused else None,
+            ),
+        )
+        if paused:
+            self._safely("inbox item", watch, lambda: self._add_item(watch, _paused(watch, reason)))
         logger.warning("watch run failed", extra={"watch_id": str(watch.id), "error": body.error})
         return RunResult(status=status, failed=True, paused=paused)
 
     def _pause(self, watch: Watch, now: datetime, reason: str) -> RunResult:
-        """Stop the watch (it can't run as its owner) and say why in the inbox."""
-        self._watches.record_run(
-            watch.id, at=now, status=reason, failures=watch.failures, paused_reason=reason
-        )
-        self._watches.add_item(watch, kind="paused", title=f"Paused: {watch.name}", body=reason)
+        """Stop the watch (it can't run as its owner) and say why in the inbox. Audited first,
+        like every run."""
         audit_trail.write(
             self._audit,
             AuditEntry(
@@ -300,6 +354,14 @@ class WatchRunner:
                 detail=reason,
             ),
         )
+        self._safely(
+            "run record",
+            watch,
+            lambda: self._watches.record_run(
+                watch.id, at=now, status=reason, failures=watch.failures, paused_reason=reason
+            ),
+        )
+        self._safely("inbox item", watch, lambda: self._add_item(watch, _paused(watch, reason)))
         return RunResult(status=reason, paused=True)
 
     def _write_audit(
@@ -328,3 +390,7 @@ class WatchRunner:
                 detail=detail[:500],
             ),
         )
+
+
+def _paused(watch: Watch, reason: str) -> _Item:
+    return _Item("paused", f"Paused: {watch.name}", reason)

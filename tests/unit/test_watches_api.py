@@ -5,10 +5,12 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from querymind.api.main import create_app
 from querymind.db.executor import QueryResult
+from querymind.scheduler.mailer import build_message
 from querymind.store.conversations import Owner, SavedTurn
 from querymind.store.errors import ConversationNotFoundError, TurnNotFoundError
 from querymind.store.watches import MAX_WATCHES
@@ -162,3 +164,39 @@ def test_without_a_watch_store_alerts_are_unavailable() -> None:
         response = api.get("/watches")
 
     assert response.status_code == 503
+
+
+@pytest.mark.parametrize(
+    "name", ["Sales\nBcc: x@evil.example", "Sales\rnow", "a\tb", "a\x00b", "a\u2028b", "a\u2029b"]
+)
+def test_a_name_with_a_line_break_or_control_character_is_refused(name: str) -> None:
+    # Audit QM-11: the name goes into email subjects, and a subject can't hold a line break.
+    watches = FakeWatches()
+    with client(watches) as (api, _):
+        response = api.post("/watches", json=body(name=name))
+
+        assert response.status_code == 422
+        assert "line breaks or control characters" in response.text
+        assert watches.saved == {}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Ventes été",
+        "Sales \u2013 weekly",
+        "Team 👨\u200d👩\u200d👧 sales",
+        "Sales\xa0Berlin",
+        "販売",
+    ],
+)
+def test_ordinary_names_are_kept_and_fit_an_email_subject(name: str) -> None:
+    watches = FakeWatches()
+    with client(watches) as (api, _):
+        assert api.post("/watches", json=body(name=name)).status_code == 201
+
+    [saved] = watches.saved.values()
+    assert saved.name == name
+    build_message(
+        sender="a@example.com", to="b@example.com", subject=f"Unusual value: {name}", text="x"
+    )

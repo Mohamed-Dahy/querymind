@@ -1,10 +1,11 @@
 """Request and response bodies of the HTTP API (they also define the OpenAPI docs at /docs)."""
 
+import unicodedata
 from datetime import datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 from querymind.agent.events import (
     AttemptFailedEvent,
@@ -456,6 +457,10 @@ class HealthResponse(BaseModel):
 # --- Watches and the alerts inbox (8.1) ---
 
 
+# Unicode categories: control characters (Cc: \n, \t, NUL…), line and paragraph separators.
+_NOT_IN_A_NAME = frozenset({"Cc", "Zl", "Zp"})
+
+
 class WatchCreate(BaseModel):
     """Make a watch from a saved answer. Only which answer: its question, SQL and database are
     read on the server from the saved turn, never sent by the client."""
@@ -471,6 +476,16 @@ class WatchCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100, examples=["Monthly sales"])
     schedule: Schedule
     email: bool = Field(default=False, description="Also email me (once my address is checked)")
+
+    @field_validator("name")
+    @classmethod
+    def _one_line(cls, name: str) -> str:
+        """The name goes into email subjects and inbox titles: control characters and line
+        breaks are refused (a subject can't hold a line break; audit QM-11). Accents, emoji and
+        other text are fine."""
+        if any(unicodedata.category(c) in _NOT_IN_A_NAME for c in name):
+            raise ValueError("the name can't contain line breaks or control characters")
+        return name
 
 
 class WatchList(BaseModel):

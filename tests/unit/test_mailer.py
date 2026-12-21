@@ -180,3 +180,17 @@ def test_without_smtp_host_email_is_off() -> None:
     assert not mailer.enabled
     mailer.send("ana@example.com", "Sales", "Revenue")  # nothing happens, nothing raises
     assert create_mailer(make_settings(**WITH_SMTP)).enabled
+
+
+@pytest.mark.parametrize(
+    "subject", ["Sales\nBcc: x@evil.example", "Sales\rBcc: x@evil.example", "a\u2028b"]
+)
+def test_a_subject_with_a_line_break_is_a_mail_error_and_no_server_is_called(
+    subject: str,
+) -> None:
+    # Audit QM-11: build_message raises ValueError for these; send() turns it into MailError.
+    mailer = SmtpMailer(make_settings(**WITH_SMTP), smtp=FakeSMTP)  # type: ignore[arg-type]
+
+    with pytest.raises(MailError, match="ValueError"):
+        mailer.send("ana@example.com", subject, "Up 6%.")
+    assert FakeSMTP.instances == []

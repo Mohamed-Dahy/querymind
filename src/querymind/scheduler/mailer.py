@@ -92,17 +92,19 @@ class SmtpMailer:
         """Send one email.
 
         Raises:
-            MailError: the server couldn't be reached, refused the login, or refused the message.
+            MailError: the server couldn't be reached, refused the login, or refused the message,
+                or the message couldn't be built (a header can't hold a line break).
         """
-        message = build_message(sender=self._sender, to=to, subject=subject, text=text)
         try:
+            # Inside the try: a subject with a line break raises ValueError (audit QM-11).
+            message = build_message(sender=self._sender, to=to, subject=subject, text=text)
             with self._smtp(self._host, self._port, timeout=TIMEOUT_SECONDS) as server:
                 if self._starttls:
                     server.starttls(context=self._tls)
                 if self._username and self._password:
                     server.login(self._username, self._password.get_secret_value())
                 server.send_message(message)
-        except (OSError, smtplib.SMTPException) as exc:
+        except (OSError, smtplib.SMTPException, ValueError) as exc:
             # The server's reply, never the password (it isn't in the exception). A certificate
             # that fails the check is an ssl.SSLCertVerificationError, an OSError: caught here too.
             raise MailError(f"Email not sent: {type(exc).__name__}") from exc

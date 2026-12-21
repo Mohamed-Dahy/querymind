@@ -4,10 +4,13 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+import pytest
+
 from querymind.db.errors import DatabaseUnavailableError
 from querymind.db.executor import QueryResult
 from querymind.scheduler.mailer import MailError
 from querymind.scheduler.runner import MAX_FAILURES, WatchRunner
+from querymind.store.errors import StoreUnavailableError
 from querymind.store.watches import Watch
 from tests.auth_helpers import TEST_USER
 from tests.watch_fakes import (
@@ -215,3 +218,146 @@ def test_a_mail_failure_doesn_t_fail_the_run() -> None:
     assert result.fired and not result.failed
     assert watches.runs[0]["failures"] == 0
     assert len(watches.items) == 1
+
+
+# --- Audit first: a step after the SQL can't cost the run its audit line (audit QM-11) ---
+
+
+class InboxDown(FakeWatches):
+    def add_item(self, watch: Watch, **item: Any) -> None:
+        raise StoreUnavailableError("The store is down.")
+
+
+class RecordDown(FakeWatches):
+    def record_run(self, watch_id: UUID, **run: Any) -> None:
+        raise StoreUnavailableError("The store is down.")
+
+
+class BadHeaderMailer(FakeMailer):
+    def send(self, to: str, subject: str, text: str) -> None:
+        raise ValueError("Header values may not contain linefeed or carriage return characters")
+
+
+DOWN = DatabaseUnavailableError("The database isn't reachable.")
+
+
+@pytest.mark.parametrize(
+    ("watches_type", "pipeline", "accounts", "mailer", "outcome"),
+    [
+        pytest.param(InboxDown, FakePipeline(monthly(160)), FakeAccounts(), None, "ok", id="inbox"),
+        pytest.param(
+            FakeWatches,
+            FakePipeline(monthly(160)),
+            FakeAccounts(),
+            BadHeaderMailer(),
+            "ok",
+            id="email",
+        ),
+        pytest.param(
+            RecordDown, FakePipeline(monthly(160)), FakeAccounts(), None, "ok", id="record"
+        ),
+        pytest.param(
+            RecordDown,
+            FakePipeline(error=DOWN),
+            FakeAccounts(),
+            None,
+            "db_unavailable",
+            id="record-after-a-failed-run",
+        ),
+        pytest.param(
+            InboxDown,
+            FakePipeline(error=DOWN),
+            FakeAccounts(),
+            None,
+            "db_unavailable",
+            id="paused-item-after-a-failed-run",
+        ),
+        pytest.param(
+            RecordDown,
+            FakePipeline(),
+            FakeAccounts(gone=True),
+            None,
+            "paused",
+            id="record-on-pause",
+        ),
+    ],
+)
+def test_a_failing_step_after_the_run_still_leaves_one_audit_line(
+    watches_type: type[FakeWatches],
+    pipeline: FakePipeline,
+    accounts: FakeAccounts,
+    mailer: FakeMailer | None,
+    outcome: str,
+) -> None:
+    watch = a_watch(email=mailer is not None, failures=MAX_FAILURES - 1)
+    watches, audit = watches_type(watch), FakeAudit()
+    runner = WatchRunner(
+        watches=watches,
+        pipeline=pipeline,
+        audit=audit,  # type: ignore[arg-type]
+        accounts=accounts,
+        mailer=mailer,
+        emails=CheckedEmails(True),
+    )
+
+    runner.run(watch, NOW)  # doesn't raise
+
+    [line] = audit.lines
+    assert (line.action, line.outcome) == ("watch_ran", outcome)
+    if outcome != "paused":  # a pause runs nothing: no SQL to note
+        assert line.sql == watch.sql
+
+
+def test_one_failing_step_doesn_t_skip_the_others() -> None:
+    inbox_down = InboxDown(a_watch())
+    WatchRunner(
+        watches=inbox_down, pipeline=FakePipeline(monthly(160)), accounts=FakeAccounts()
+    ).run(a_watch(), NOW)
+    mail_down = FakeWatches(a_watch(email=True))
+    WatchRunner(
+        watches=mail_down,
+        pipeline=FakePipeline(monthly(160)),
+        accounts=FakeAccounts(),
+        mailer=BadHeaderMailer(),
+        emails=CheckedEmails(True),
+    ).run(a_watch(email=True), NOW)
+
+    assert inbox_down.runs[0]["failures"] == 0  # the run is still recorded
+    assert len(mail_down.items) == 1 and len(mail_down.runs) == 1
+
+
+class AuditDown(FakeAudit):
+    def record(self, entry: Any) -> None:
+        raise StoreUnavailableError("The audit store is down.")
+
+
+def test_an_audit_store_that_is_down_doesn_t_skip_the_inbox_or_the_status() -> None:
+    watch = a_watch()
+    watches = FakeWatches(watch)
+    WatchRunner(
+        watches=watches,
+        pipeline=FakePipeline(monthly(160)),
+        audit=AuditDown(),  # type: ignore[arg-type]
+        accounts=FakeAccounts(),
+    ).run(watch, NOW)
+
+    assert len(watches.items) == 1
+    assert len(watches.runs) == 1
+
+
+def test_a_result_that_can_t_be_checked_is_still_audited_as_a_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise ZeroDivisionError
+
+    monkeypatch.setattr("querymind.scheduler.runner.describe_report", broken)
+
+    result, watches, audit = run(a_watch("report"), FakePipeline(by_category()))
+
+    [line] = audit.lines
+    assert (line.action, line.outcome, line.sql) == ("watch_ran", "ok", a_watch().sql)
+    assert result.status == "Ran, but its result couldn't be checked."
+    assert watches.runs[0]["status"] == result.status
+    assert watches.runs[0]["failures"] == 0
+    assert watches.items == []
