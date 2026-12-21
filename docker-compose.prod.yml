@@ -89,6 +89,11 @@ services:
       setup:
         condition: service_completed_successfully
     restart: unless-stopped
+    # Audit QM-14: on `docker compose stop`, uvicorn gets SIGTERM, lets open requests finish (at
+    # most 20 s, --timeout-graceful-shutdown in the Dockerfile), then waits up to 60 s for the
+    # watch the scheduler is running before it closes the database pool. Docker's default 10 s
+    # would kill it (SIGKILL) in the middle of that.
+    stop_grace_period: 90s
 
   web:
     image: querymind-web:local

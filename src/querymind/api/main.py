@@ -19,7 +19,7 @@ client (§9). A rate limit also says how long to wait, when the provider told us
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from functools import partial
 
 from fastapi import FastAPI, Request
@@ -65,7 +65,7 @@ from querymind.llm import (
 from querymind.llm.tracing import NoTracer, Tracer, make_tracer
 from querymind.llm.workspace import WorkspaceLLMs
 from querymind.logging_setup import configure_logging
-from querymind.scheduler.loop import SchedulerLoop
+from querymind.scheduler.loop import SHUTDOWN_WAIT_SECONDS, SchedulerLoop
 from querymind.scheduler.mailer import Mailer, create_mailer
 from querymind.scheduler.runner import WatchRunner
 from querymind.secrets.store import LocalSecretStore
@@ -121,6 +121,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Runs once when the server starts (code before `yield`) and stops (after).
+        scheduler: SchedulerLoop | None = None
         scheduler_task: asyncio.Task[None] | None = None
         if pipeline is not None:
             app.state.pipeline = pipeline
@@ -266,10 +267,10 @@ def create_app(
                 },
             )
         yield
-        if scheduler_task is not None:  # first: it uses the pool closed below
-            scheduler_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await scheduler_task
+        if scheduler is not None and scheduler_task is not None:  # first: it uses the pool
+            # The watch running now finishes (or SHUTDOWN_WAIT_SECONDS pass) before the pool
+            # closes below; the others it claimed are given back (audit QM-14).
+            await scheduler.stop_and_wait(scheduler_task, SHUTDOWN_WAIT_SECONDS)
         app.state.tracer.shutdown()  # 9.1: send the traces still buffered
         if pipeline is None:  # only what the app made itself: stop the onboarding threads
             app.state.onboarder.shutdown()

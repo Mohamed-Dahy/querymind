@@ -80,6 +80,7 @@ class FakeWatches:
         self.runs: list[dict[str, Any]] = []
         self.items: list[dict[str, Any]] = []
         self.due: list[Watch] = []
+        self.given_back: list[Watch] = []
 
     def _mine(self, watch_id: UUID, owner: Owner) -> Watch:
         watch = self.saved.get(watch_id)
@@ -122,6 +123,9 @@ class FakeWatches:
     def claim_due(self, now: datetime) -> list[Watch]:
         due, self.due = self.due, []
         return due
+
+    def give_back(self, watches: list[Watch], *, claimed_at: datetime) -> None:
+        self.given_back.extend(watches)
 
     def record_run(self, watch_id: UUID, **run: Any) -> None:
         self.runs.append({"watch_id": watch_id, **run})

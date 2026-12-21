@@ -61,4 +61,6 @@ HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
 # One process on purpose: the rate limits and the onboarding threads live in its memory (5.6,
 # 5.10), so several workers would each count on their own. Scale with more containers later.
-CMD ["uvicorn", "querymind.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--no-server-header"]
+# --timeout-graceful-shutdown 20: at a stop, open requests (a stream) get 20 s, then the app
+# shuts down: it waits for the scheduler's running watch before closing its pool (audit QM-14).
+CMD ["uvicorn", "querymind.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--no-server-header", "--timeout-graceful-shutdown", "20"]

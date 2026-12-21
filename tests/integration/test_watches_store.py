@@ -65,6 +65,29 @@ def test_a_due_watch_is_claimed_once_and_moved_on(store: WatchStore, owner: Owne
     assert store.get(watch.id, owner=owner).next_run_at == datetime(2026, 11, 29, 12, tzinfo=UTC)
 
 
+def test_a_claimed_watch_given_back_is_due_again(store: WatchStore, owner: Owner) -> None:
+    # Audit QM-14: the server stopped before running it; the next start must run it.
+    watch = store.add(new(), owner=owner, now=NOW)
+    later = NOW + timedelta(hours=1)
+    [claimed] = [w for w in store.claim_due(later, limit=1000) if w.id == watch.id]
+
+    store.give_back([claimed], claimed_at=later)
+
+    assert store.get(watch.id, owner=owner).next_run_at == claimed.next_run_at
+    assert watch.id in [w.id for w in store.claim_due(later, limit=1000)]
+
+
+def test_giving_back_leaves_a_watch_that_changed_since(store: WatchStore, owner: Owner) -> None:
+    watch = store.add(new(), owner=owner, now=NOW)
+    later = NOW + timedelta(hours=1)
+    [claimed] = [w for w in store.claim_due(later, limit=1000) if w.id == watch.id]
+    moved = store.resume(watch.id, owner=owner, now=later + timedelta(days=1))  # a new next run
+
+    store.give_back([claimed], claimed_at=later)
+
+    assert store.get(watch.id, owner=owner).next_run_at == moved.next_run_at
+
+
 def test_a_paused_watch_is_not_claimed_until_resumed(store: WatchStore, owner: Owner) -> None:
     watch = store.add(new(), owner=owner, now=NOW)
     store.record_run(watch.id, at=NOW, status="failed", failures=3, paused_reason="3 failures")

@@ -269,6 +269,24 @@ class WatchStore:
                 )
         return due
 
+    def give_back(self, watches: list[Watch], *, claimed_at: datetime) -> None:
+        """Undo `claim_due` for watches that were claimed but not run (the server is stopping,
+        audit QM-14): each one's next run goes back to what it was, so the next start runs it.
+        Only if nothing changed it since (the user resumed or deleted it, another claim)."""
+        if not watches:
+            return
+        with self._transaction() as conn, conn.cursor() as cursor:
+            cursor.executemany(
+                """
+                UPDATE querymind_app.watches SET next_run_at = %s
+                WHERE id = %s AND next_run_at = %s
+                """,
+                [
+                    (watch.next_run_at, watch.id, next_run(watch.schedule, claimed_at))
+                    for watch in watches
+                ],
+            )
+
     def record_run(
         self,
         watch_id: UUID,
