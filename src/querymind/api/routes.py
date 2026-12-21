@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends
 from fastapi.sse import EventSourceResponse
 
 from querymind import __version__
-from querymind.agent.events import AgentEvent, Finished
+from querymind.agent.events import AgentEvent, Finished, SqlEvent
 from querymind.agent.pipeline import LearnedExamples, Pipeline
 from querymind.agent.registry import OwnKeyRequiredError, PipelineRegistry
 from querymind.agent.schemas import LearnedExample
@@ -453,6 +453,7 @@ def _stream_answer(
     owner = owner_of(user)
     conversation_id = request.conversation_id or uuid4()
     written = False  # the audit line, once per question (5.5)
+    steps: list[AgentEvent] = []  # the events sent so far (a stop's audit line reads its SQL)
     database = request.connection_id
     trace: RunTrace | None = None
     try:
@@ -477,7 +478,6 @@ def _stream_answer(
             **extra,
         )
         runs.append(run)
-        steps: list[AgentEvent] = []
         for event in run:
             if isinstance(event, Finished):
                 response = with_breakdown(
@@ -518,6 +518,7 @@ def _stream_answer(
         yield ErrorEvent(error=body)
     finally:
         # The client went away mid-run (Stop, a closed tab): the generator is closed here.
+        # The SQL the stream had shown so far goes on the line too (QM-15): it may have run.
         if not written:
             if trace is not None:
                 trace.end(outcome="cancelled")
@@ -532,10 +533,16 @@ def _stream_answer(
                     conversation_id=conversation_id,
                     connection_id=database,
                     question=request.question,
+                    sql=_last_drafted_sql(steps),
                     duration_ms=audit_trail.elapsed_ms(started),
                     trace_id=trace.trace_id if trace else None,
                 ),
             )
+
+
+def _last_drafted_sql(steps: list[AgentEvent]) -> str | None:
+    """The newest SQL the stream sent (a `sql` event per attempt), or None before the first."""
+    return next((event.sql for event in reversed(steps) if isinstance(event, SqlEvent)), None)
 
 
 @router.get("/health", response_model=HealthResponse, tags=["ops"])

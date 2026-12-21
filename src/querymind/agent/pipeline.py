@@ -60,6 +60,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+from querymind.agent import failed_sql
 from querymind.agent.confidence import score_confidence
 from querymind.agent.events import AgentEvent, Finished, TraceBuilder, shown_schema
 from querymind.agent.graph import FIXABLE_ERRORS, build_graph, failed_attempt
@@ -374,6 +375,7 @@ class Pipeline:
                 )
                 raise
             except Exception as exc:
+                failed_sql.attach(exc, _last_sql(state))  # QM-15: for the API's audit line
                 self._audit(
                     question,
                     state,

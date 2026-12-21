@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from querymind.agent import failed_sql
 from querymind.agent import graph as graph_module
 from querymind.agent import pipeline as pipeline_module
 from querymind.agent.events import (
@@ -42,6 +43,7 @@ from querymind.db.errors import QueryExecutionError
 from querymind.db.executor import QueryResult
 from querymind.db.schema import describe_schema
 from querymind.llm import LLMProviderError
+from querymind.safety.errors import UnsafeSqlError
 from querymind.semantic.retrieval import SchemaSelection
 from tests.unit.test_conversation import (
     ASK_BACK,
@@ -400,3 +402,27 @@ def test_a_standalone_question_never_waits(executor: StubExecutor) -> None:
     assert done.wait(5)
     thread.join()
     first.close()
+
+
+def test_a_run_whose_every_sql_was_refused_carries_the_last_one_out(
+    executor: StubExecutor,
+) -> None:
+    # Audit QM-15: the API's unsafe_sql audit line shows what was refused.
+    pipeline, _ = pipeline_with(
+        *(draft(f"DELETE FROM customers WHERE id = {n}") for n in (1, 2, 3))
+    )
+
+    with pytest.raises(UnsafeSqlError) as refused:
+        pipeline.ask("Top customers")
+
+    assert failed_sql.of(refused.value) == "DELETE FROM customers WHERE id = 3"
+    assert executor.queries == []  # none of them reached the database
+
+
+def test_an_llm_error_before_any_sql_carries_none(executor: StubExecutor) -> None:
+    pipeline, _ = pipeline_with(LLMProviderError("429 from the vendor"))
+
+    with pytest.raises(LLMProviderError) as failed:
+        pipeline.ask("Top customers")
+
+    assert failed_sql.of(failed.value) is None
