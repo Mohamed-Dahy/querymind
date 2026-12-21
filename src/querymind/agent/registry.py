@@ -28,6 +28,7 @@ from querymind.cache.answer_cache import AnswerCache
 from querymind.config import Settings
 from querymind.db.connection import AppConnect, connect_app
 from querymind.db.remote import connect_remote
+from querymind.db.schema import SCHEMA_READ_TIMEOUT_SECONDS
 from querymind.llm import LLMProvider, LLMProviderError
 from querymind.secrets.errors import SecretUnreadableError
 from querymind.semantic.dictionary import DataDictionary
@@ -170,8 +171,16 @@ class PipelineRegistry:
         spec = record.spec()
 
         def connect(_settings: Settings) -> psycopg.Connection:
-            # connect_remote: the SSRF guard at every connect, READ ONLY transactions.
-            return connect_remote(spec, password, allow_private=self._allow_private)
+            # connect_remote: the SSRF guard at every connect, READ ONLY transactions, and no
+            # round trip longer than the longest statement timeout this pipeline sets (QM-12).
+            return connect_remote(
+                spec,
+                password,
+                allow_private=self._allow_private,
+                statement_timeout_s=max(
+                    self._settings.query_timeout_seconds, SCHEMA_READ_TIMEOUT_SECONDS
+                ),
+            )
 
         return Pipeline(
             llm=NoOwnLLM(),

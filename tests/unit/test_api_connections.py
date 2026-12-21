@@ -4,6 +4,7 @@ only admins change anything, checks are rate-limited, and no reply ever holds th
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -13,8 +14,8 @@ from querymind.api import connections as connection_routes
 from querymind.api.main import create_app
 from querymind.api.ratelimit import RateLimits
 from querymind.auth.tokens import AuthUser, Role
-from querymind.db.errors import RemoteUnreachableError, WritableLoginError
-from querymind.db.remote import ConnectionSpec
+from querymind.db.errors import DatabaseUnavailableError, RemoteUnreachableError, WritableLoginError
+from querymind.db.remote import CHECK_TIMEOUT_SECONDS, ConnectionSpec
 from querymind.store.audit import AuditEntry
 from querymind.store.connections import ConnectionRecord
 from querymind.store.errors import ConnectionNameTakenError, ConnectionNotFoundError
@@ -294,3 +295,43 @@ def test_checks_are_rate_limited(checks: list[object]) -> None:
         ]
 
     assert statuses == [201, 201, 429]
+
+
+class _FakeRemote:
+    def __enter__(self) -> "_FakeRemote":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        DatabaseUnavailableError("The database stopped answering, so QueryMind stopped waiting."),
+        psycopg.OperationalError("server closed the connection unexpectedly"),
+    ],
+)
+def test_a_database_that_stops_answering_during_the_check_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    # Audit QM-12: a RemoteDatabaseError, so the routes audit it as a refusal (not a 500).
+    asked: dict[str, object] = {}
+
+    def fake_connect(spec: ConnectionSpec, password: SecretStr, **options: object) -> _FakeRemote:
+        asked.update(options)
+        return _FakeRemote()
+
+    def stops_answering(conn: object) -> None:
+        raise error
+
+    monkeypatch.setattr(connection_routes, "connect_remote", fake_connect)
+    monkeypatch.setattr(connection_routes, "check_read_only", stops_answering)
+
+    with pytest.raises(RemoteUnreachableError, match="stopped answering"):
+        connection_routes._check(
+            ConnectionSpec(host="db.example.com", dbname="sales", user="reader"),
+            SecretStr(PASSWORD),
+            allow_private=False,
+        )
+    assert asked["statement_timeout_s"] == CHECK_TIMEOUT_SECONDS

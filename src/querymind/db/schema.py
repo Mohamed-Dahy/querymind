@@ -422,7 +422,8 @@ def _format_value(value: SampleValue) -> str:
 
 
 # Reading the schema (tables, keys, a few sample rows each) on a database we don't know (5.11).
-SCHEMA_READ_TIMEOUT = "30s"
+SCHEMA_READ_TIMEOUT_SECONDS = 30
+SCHEMA_READ_TIMEOUT = f"{SCHEMA_READ_TIMEOUT_SECONDS}s"
 
 
 def read_schema(conn: psycopg.Connection) -> SchemaInfo:

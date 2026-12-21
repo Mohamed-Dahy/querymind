@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
+import psycopg
 from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -34,8 +35,13 @@ from querymind.api.errors import error_response
 from querymind.api.onboarding import get_onboarder, start_if_possible
 from querymind.api.schemas import ErrorResponse
 from querymind.auth.tokens import AuthUser
-from querymind.db.errors import RemoteDatabaseError
+from querymind.db.errors import (
+    DatabaseUnavailableError,
+    RemoteDatabaseError,
+    RemoteUnreachableError,
+)
 from querymind.db.remote import (
+    CHECK_TIMEOUT_SECONDS,
     HOST_PATTERN,
     NAME_PATTERN,
     ConnectionSpec,
@@ -91,6 +97,10 @@ class SaveConnectionRequest(BaseModel):
 
 
 _ADMINS_ONLY = "Admins only: null for the other roles"
+STOPPED_ANSWERING = (
+    "The database stopped answering while QueryMind checked the login. Try again; if it keeps "
+    "happening, check that the server is up and not overloaded."
+)
 
 
 class ConnectionInfo(BaseModel):
@@ -140,9 +150,18 @@ Pipelines = Annotated[PipelineRegistry | None, Depends(get_pipelines)]
 
 
 def _check(spec: ConnectionSpec, password: SecretStr, *, allow_private: bool) -> None:
-    """Connect (SSRF guard, TLS) and refuse a login that can change anything."""
-    with connect_remote(spec, password, allow_private=allow_private) as conn:
-        check_read_only(conn)
+    """Connect (SSRF guard, TLS) and refuse a login that can change anything.
+
+    A server that stops answering during the check (QM-12), or drops the connection, is
+    "unreachable": a `RemoteDatabaseError`, so the refusal is audited like any other.
+    """
+    with connect_remote(
+        spec, password, allow_private=allow_private, statement_timeout_s=CHECK_TIMEOUT_SECONDS
+    ) as conn:
+        try:
+            check_read_only(conn)
+        except (DatabaseUnavailableError, psycopg.OperationalError) as exc:
+            raise RemoteUnreachableError(STOPPED_ANSWERING) from exc
 
 
 @router.get("", response_model=list[ConnectionInfo], responses=_ERRORS)

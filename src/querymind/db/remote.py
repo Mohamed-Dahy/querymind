@@ -1,10 +1,10 @@
 """Connecting to a user's own PostgreSQL safely (5.9, ADR 012).
 
     spec = ConnectionSpec(host="db.example.com", port=5432, dbname="sales", user="reader")
-    with connect_remote(spec, password, allow_private=False) as conn:
+    with connect_remote(spec, password, allow_private=False, statement_timeout_s=10) as conn:
         check_read_only(conn)   # refuses a login that can change anything
 
-Two dangers, two guards:
+Two dangers, two guards (and a time limit):
 
 **SSRF (server-side request forgery).** The host is typed by a user, but *our server* connects to
 it. Without a guard, "host = 169.254.169.254" (the cloud's metadata service, which hands out the
@@ -18,20 +18,29 @@ rebinding). It runs again at every connect.
 runs in a READ ONLY transaction (db/executor.py). A third layer: `check_read_only` refuses a login
 that could change anything at all (role powers, membership in a powerful role, write grants on any
 table or even one column, CREATE on the database or a schema). Read-only by design, not by luck.
+
+**A server that stops answering** (audit QM-12). `statement_timeout` is enforced by the server:
+a server that accepts the connection and then never replies (broken, overloaded, or hostile)
+ignores it, and psycopg would wait on the socket forever, holding one of the API's threads, or
+the scheduler's only one. `CappedConnection` caps every round trip (a query, a fetch, a commit)
+at the caller's longest statement timeout plus `WAIT_MARGIN_SECONDS`: an honest server has
+answered or cancelled by then.
 """
 
 import ipaddress
 import logging
 import re
 import socket
-from typing import Literal
+from typing import Any, Literal
 
 import psycopg
+from psycopg import errors as pg_errors
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from querymind.db.errors import (
+    DatabaseUnavailableError,
     RemoteLoginError,
     RemoteTlsError,
     RemoteUnreachableError,
@@ -61,8 +70,20 @@ HOST_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$"
 # 127.0.0.1 through a NAT64 gateway.
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 
-CONNECT_TIMEOUT_SECONDS = 10
-CHECK_TIMEOUT = "10s"  # the privilege scan on a database with many tables
+CONNECT_TIMEOUT_SECONDS = 10  # psycopg applies it to the whole connect: TCP, TLS and login
+CHECK_TIMEOUT_SECONDS = 10  # the privilege scan on a database with many tables
+CHECK_TIMEOUT = f"{CHECK_TIMEOUT_SECONDS}s"
+# A round trip may take the longest statement timeout plus this (network, the cancel's own trip).
+WAIT_MARGIN_SECONDS = 5
+# TCP keepalives: notice a network that died (a dropped NAT entry, a cable) on an idle
+# connection. Not the time limit: a live but silent server's kernel still answers them.
+KEEPALIVES: dict[str, object] = {
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+    "tcp_user_timeout": 60_000,  # ms; Linux only (libpq ignores it elsewhere)
+}
 SHOW_AT_MOST = 5  # offending names listed in a refusal, then "and N more"
 
 UNREACHABLE = (
@@ -132,13 +153,48 @@ def check_address(host: str, port: int, *, allow_private: bool = False) -> str:
     return str(min(addresses, key=lambda address: (address.version, int(address))))
 
 
+class CappedConnection(psycopg.Connection[Any]):
+    """A connection whose every round trip waits at most `max_wait` seconds (audit QM-12).
+
+    psycopg runs every query, fetch, commit and rollback through `wait` (one generator per round
+    trip, on the calling thread). Past `max_wait` the server is taken as gone: the connection is
+    closed right here, on the same thread (no other thread ever touches it), and the caller gets a
+    `DatabaseUnavailableError`, which the agent does not try to fix by rewriting the SQL.
+
+    `wait` and `_WaitTimeout` are psycopg internals (3.3; `uv.lock` pins it): the unit test with
+    a silent server fails if an upgrade changes them.
+    """
+
+    max_wait: float | None = None
+
+    def wait(self, gen: Any, interval: float = 0.1, timeout: float | None = None) -> Any:
+        cap = self.max_wait
+        capped = cap is not None and (timeout is None or cap < timeout)
+        try:
+            return super().wait(gen, interval, cap if capped else timeout)
+        except pg_errors._WaitTimeout:
+            if not capped:
+                raise  # the caller's own, shorter timeout: theirs to handle
+            logger.warning("remote database stopped answering", extra={"waited_s": cap})
+            self.pgconn.finish()  # what psycopg itself does when a cancel goes unanswered
+            raise DatabaseUnavailableError(
+                f"The database stopped answering, so QueryMind stopped waiting after {cap:g} s."
+            ) from None
+
+
 def connect_remote(
-    spec: ConnectionSpec, password: SecretStr, *, allow_private: bool = False
-) -> psycopg.Connection:
+    spec: ConnectionSpec,
+    password: SecretStr,
+    *,
+    allow_private: bool = False,
+    statement_timeout_s: float,
+) -> CappedConnection:
     """Open a connection to a user's database, checked against SSRF on every call.
 
     The connection is `read_only`: each transaction starts as BEGIN READ ONLY. The caller must
-    close it (use `with`).
+    close it (use `with`). `statement_timeout_s`: the longest statement timeout the caller will
+    set on it; no default, so every caller decides (audit QM-12). A round trip that takes longer
+    than that plus `WAIT_MARGIN_SECONDS` ends the connection with `DatabaseUnavailableError`.
 
     Raises:
         UnsafeConnectionError: the address, port or TLS mode isn't allowed.
@@ -160,13 +216,15 @@ def connect_remote(
         "sslmode": spec.sslmode,
         "connect_timeout": CONNECT_TIMEOUT_SECONDS,
         "application_name": "querymind",
+        **KEEPALIVES,
     }
     if spec.sslmode == "verify-full":
         params["sslrootcert"] = "system"  # the operating system's trusted CAs (libpq 16+)
     try:
-        conn = psycopg.connect(make_conninfo(**params))  # type: ignore[arg-type]
+        conn = CappedConnection.connect(make_conninfo(**params))  # type: ignore[arg-type]
     except psycopg.OperationalError as exc:
         raise _connect_error(exc, spec) from None
+    conn.max_wait = statement_timeout_s + WAIT_MARGIN_SECONDS
     conn.read_only = True  # BEGIN READ ONLY for every transaction, pooler or not
     return conn
 

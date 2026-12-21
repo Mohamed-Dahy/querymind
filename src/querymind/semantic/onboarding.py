@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 
 from querymind.db.remote import connect_remote
-from querymind.db.schema import SchemaInfo, Table, read_schema
+from querymind.db.schema import SCHEMA_READ_TIMEOUT_SECONDS, SchemaInfo, Table, read_schema
 from querymind.llm import (
     LLMAuthError,
     LLMOutputError,
@@ -129,7 +129,12 @@ class Onboarder:
         if not self._store.progress(connection_id, status="reading"):
             return  # deleted meanwhile
         password = self._connections.password(workspace_id, record)
-        with connect_remote(record.spec(), password, allow_private=self._allow_private) as conn:
+        with connect_remote(
+            record.spec(),
+            password,
+            allow_private=self._allow_private,
+            statement_timeout_s=SCHEMA_READ_TIMEOUT_SECONDS,
+        ) as conn:
             schema = read_schema(conn)
 
         current = self._store.stored_dictionary(connection_id)  # drafts of earlier runs too
