@@ -27,6 +27,9 @@ _LLM_ENV_VARS = {
     "gemini": ("GOOGLE_API_KEY", "GEMINI_MODEL"),
 }
 
+# Audit QM-10: the only SMTP hosts a password may be sent to without STARTTLS (this machine).
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
 # Audit QM-01: the most bytes one query's rows may add up to. A 1,000-row answer is usually well
 # under 1 MB; 5 MB leaves room for wide tables and stops a query built to fill the API's memory.
 DEFAULT_MAX_RESULT_BYTES = 5_000_000
@@ -113,9 +116,9 @@ class Settings(BaseSettings):
     smtp_username: str | None = None
     smtp_password: SecretStr | None = None
     smtp_from: str = "QueryMind <alerts@localhost>"
-    smtp_starttls: bool = (
-        True  # encrypt the connection (port 587); false only for a local test server
-    )
+    # Encrypt the connection (port 587) and check the server's certificate. False only for a test
+    # server on this machine: with a password, anything else is refused (it would go unencrypted).
+    smtp_starttls: bool = True
     # Where the web app is, for links in emails (the check link, "Open Alerts").
     app_base_url: str = "http://localhost:5173"
     # Onboarding (5.10): at most this many tables are described per run, one LLM call each on the
@@ -263,6 +266,22 @@ class Settings(BaseSettings):
             raise ValueError("APP_DB_USER must be a role of its own, not the agent's or admin's")
         if self.app_pool_min_size > self.app_pool_max_size:
             raise ValueError("APP_POOL_MIN_SIZE can't be larger than APP_POOL_MAX_SIZE")
+        return self
+
+    @model_validator(mode="after")
+    def _smtp_password_is_never_sent_unencrypted(self) -> Self:
+        """Audit QM-10: SMTP_STARTTLS=false with a password sends it in clear text. Only allowed to
+        a server on this machine (a local test server), where nothing crosses a network."""
+        if (
+            self.smtp_host is not None
+            and self.smtp_password is not None
+            and not self.smtp_starttls
+            and self.smtp_host.strip().lower() not in _LOCAL_HOSTS
+        ):
+            raise ValueError(
+                "SMTP_STARTTLS=false would send SMTP_PASSWORD unencrypted to "
+                f"{self.smtp_host}: turn STARTTLS on (allowed off only for localhost)"
+            )
         return self
 
     @model_validator(mode="after")

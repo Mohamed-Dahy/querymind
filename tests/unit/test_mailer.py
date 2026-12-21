@@ -1,11 +1,12 @@
 """Sending email (8.3, scheduler/mailer.py) with a fake SMTP server: no network."""
 
 import smtplib
+import ssl
 from email.message import EmailMessage
 from typing import Any, ClassVar
 
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from querymind.config import Settings
 from querymind.scheduler.mailer import (
@@ -52,6 +53,7 @@ class FakeSMTP:
         self.calls: list[str] = []
         self.sent: list[EmailMessage] = []
         self.login_args: tuple[str, str] | None = None
+        self.tls: ssl.SSLContext | None = None
         FakeSMTP.instances.append(self)
 
     def __enter__(self) -> "FakeSMTP":
@@ -60,8 +62,9 @@ class FakeSMTP:
     def __exit__(self, *_: object) -> None:
         self.calls.append("quit")
 
-    def starttls(self) -> None:
+    def starttls(self, *, context: ssl.SSLContext | None = None) -> None:
         self.calls.append("starttls")
+        self.tls = context
 
     def login(self, user: str, password: str) -> None:
         self.calls.append("login")
@@ -70,6 +73,14 @@ class FakeSMTP:
     def send_message(self, message: EmailMessage) -> None:
         self.calls.append("send")
         self.sent.append(message)
+
+
+class ImpostorSMTP(FakeSMTP):
+    """Someone in the middle, posing as the server with a certificate that doesn't check out."""
+
+    def starttls(self, *, context: ssl.SSLContext | None = None) -> None:
+        self.calls.append("starttls")
+        raise ssl.SSLCertVerificationError(1, "certificate verify failed: self-signed certificate")
 
 
 class RefusingSMTP(FakeSMTP):
@@ -106,6 +117,42 @@ def test_smtp_encrypts_then_logs_in_then_sends() -> None:
     assert server.calls == ["starttls", "login", "send", "quit"]
     assert server.login_args == ("alerts@example.com", "a-mail-password")
     assert server.sent[0]["To"] == "ana@example.com"
+
+
+def test_starttls_checks_the_servers_certificate_and_name() -> None:
+    # Audit QM-10: smtplib's starttls() without a context encrypts but trusts any certificate.
+    SmtpMailer(make_settings(**WITH_SMTP), smtp=FakeSMTP).send("a@b.c", "s", "t")  # type: ignore[arg-type]
+
+    tls = FakeSMTP.instances[0].tls
+    assert isinstance(tls, ssl.SSLContext)
+    assert tls.verify_mode == ssl.CERT_REQUIRED
+    assert tls.check_hostname is True
+
+
+def test_a_certificate_that_fails_the_check_sends_no_password() -> None:
+    mailer = SmtpMailer(make_settings(**WITH_SMTP), smtp=ImpostorSMTP)  # type: ignore[arg-type]
+
+    with pytest.raises(MailError, match="SSLCertVerificationError"):
+        mailer.send("ana@example.com", "Sales", "Revenue")
+
+    [server] = FakeSMTP.instances
+    assert server.calls == ["starttls", "quit"]  # no login, nothing sent
+    assert server.login_args is None
+
+
+def test_a_password_without_starttls_is_refused_for_a_remote_server() -> None:
+    with pytest.raises(ValidationError, match="unencrypted") as refused:
+        make_settings(**WITH_SMTP, smtp_starttls=False)
+    assert "a-mail-password" not in str(refused.value)
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "::1", "LOCALHOST"])
+def test_a_local_test_server_may_go_without_starttls(host: str) -> None:
+    settings = make_settings(**WITH_SMTP | {"smtp_host": host}, smtp_starttls=False)
+
+    SmtpMailer(settings, smtp=FakeSMTP).send("a@b.c", "s", "t")  # type: ignore[arg-type]
+
+    assert FakeSMTP.instances[0].calls == ["login", "send", "quit"]
 
 
 def test_no_login_without_a_username_and_no_tls_when_turned_off() -> None:

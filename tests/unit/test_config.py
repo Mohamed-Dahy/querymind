@@ -208,6 +208,19 @@ def test_the_api_starts_without_the_admin_role(valid_env: pytest.MonkeyPatch) ->
     assert "user=qm_app" in settings.app_conninfo()
 
 
+def test_an_unencrypted_smtp_password_stops_the_start_without_repeating_it(
+    valid_env: pytest.MonkeyPatch,
+) -> None:
+    # Audit QM-10: what an operator sees, from .env, when STARTTLS is off for a real server.
+    valid_env.setenv("SMTP_HOST", "smtp.example.com")
+    valid_env.setenv("SMTP_PASSWORD", "mail-secret-value")
+    valid_env.setenv("SMTP_STARTTLS", "false")
+
+    with pytest.raises(ConfigError, match="unencrypted") as refused:
+        load_settings(env_file=None)
+    assert "mail-secret-value" not in str(refused.value)
+
+
 def test_reads_values_from_env_file(clean_env: pytest.MonkeyPatch, tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text("\n".join(f"{k}={v}" for k, v in VALID_ENV.items()), encoding="utf-8")
