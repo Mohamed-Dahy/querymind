@@ -42,6 +42,10 @@ expect_status /explore/tables/orders 200 "a deep page route too"
 expect_status /theme.js 200 "the first-paint theme script (public/)"
 expect_status /assets/no-such-chunk.js 404 "a missing chunk is never index.html"
 expect_status /no-such-file.js 404 "a missing file is never index.html"
+# APP_ENV=prod (audit QM-C1): no map of the API for anyone who finds the server.
+expect_status /api/docs 404 "no Swagger page in prod"
+expect_status /api/redoc 404 "no ReDoc page in prod"
+expect_status /api/openapi.json 404 "no OpenAPI schema in prod"
 
 # 3. Security headers on every kind of response (they vanish if a location forgets the include).
 asset=$(curl -s "$BASE/" | grep -o '/assets/index-[A-Za-z0-9_-]*\.js' | head -1)

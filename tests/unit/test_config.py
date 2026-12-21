@@ -221,6 +221,53 @@ def test_an_unencrypted_smtp_password_stops_the_start_without_repeating_it(
     assert "mail-secret-value" not in str(refused.value)
 
 
+# --- APP_ENV=prod refuses .env.example's placeholders (audit QM-C1) ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "example"),
+    [
+        ("POSTGRES_ADMIN_PASSWORD", "change-me-admin"),
+        ("ANALYST_RO_PASSWORD", "change-me-readonly"),
+        ("APP_DB_PASSWORD", "change-me-app"),
+        ("SMTP_PASSWORD", "change-me"),
+        ("GROQ_API_KEY", "gsk_your_key_here"),
+        ("GOOGLE_API_KEY", "your_google_key_here"),
+    ],
+)
+def test_prod_refuses_each_example_secret_without_repeating_it(
+    valid_env: pytest.MonkeyPatch, name: str, example: str
+) -> None:
+    valid_env.setenv("APP_ENV", "prod")
+    valid_env.setenv("APP_DB_USER", "qm_app")
+    valid_env.setenv("APP_DB_PASSWORD", "a-real-app-password")
+    valid_env.setenv("SMTP_HOST", "smtp.example.com")  # with STARTTLS on (the default)
+    valid_env.setenv(name, example)
+
+    with pytest.raises(ConfigError, match=f"refuses the example values of {name}") as refused:
+        load_settings(env_file=None)
+    assert example not in str(refused.value)
+
+
+def test_dev_loads_the_example_secrets(valid_env: pytest.MonkeyPatch) -> None:
+    valid_env.setenv("ANALYST_RO_PASSWORD", "change-me-readonly")
+    valid_env.setenv("GROQ_API_KEY", "gsk_your_key_here")
+
+    assert load_settings(env_file=None).app_env == "dev"  # the default: local work as before
+
+
+def test_prod_loads_real_secrets_and_names_every_example_left(
+    valid_env: pytest.MonkeyPatch,
+) -> None:
+    valid_env.setenv("APP_ENV", "prod")
+    assert load_settings(env_file=None).app_env == "prod"  # VALID_ENV has no examples
+
+    valid_env.setenv("POSTGRES_ADMIN_PASSWORD", "Change-Me-Admin ")
+    valid_env.setenv("GROQ_API_KEY", "gsk_your_key_here")
+    with pytest.raises(ConfigError, match="POSTGRES_ADMIN_PASSWORD, GROQ_API_KEY"):
+        load_settings(env_file=None)
+
+
 def test_reads_values_from_env_file(clean_env: pytest.MonkeyPatch, tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text("\n".join(f"{k}={v}" for k, v in VALID_ENV.items()), encoding="utf-8")

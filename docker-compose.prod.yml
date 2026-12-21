@@ -16,6 +16,9 @@ name: querymind-prod
 
 # What every Python container needs on top of .env.
 x-app-env: &app-env
+  # Audit QM-C1: no /docs, /redoc or /openapi.json, and .env.example's change-me passwords and
+  # example keys stop the start: set real ones in .env before `up`.
+  APP_ENV: prod
   POSTGRES_HOST: db  # the db service on this network, not the dev 127.0.0.1:5433
   POSTGRES_PORT: "5432"
   ALLOW_PRIVATE_DATABASES: "false"  # never on a shared server, whatever your dev .env says (5.9)

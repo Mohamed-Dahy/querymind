@@ -27,6 +27,13 @@ _LLM_ENV_VARS = {
     "gemini": ("GOOGLE_API_KEY", "GEMINI_MODEL"),
 }
 
+
+def _is_placeholder(secret: str) -> bool:
+    """An example value from .env.example: `change-me-admin`, `gsk_your_key_here`, …"""
+    value = secret.strip().lower()
+    return value.startswith("change-me") or value.endswith("_here")
+
+
 # Audit QM-10: the only SMTP hosts a password may be sent to without STARTTLS (this machine).
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -46,6 +53,10 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",  # .env may hold variables for other tools (e.g. Docker Compose)
     )
+
+    # --- Where this runs (audit QM-C1). prod: the API hides /docs, /redoc and /openapi.json,
+    # and any secret still holding an example value from .env.example stops the start.
+    app_env: Literal["dev", "prod"] = "dev"
 
     # --- Database ---
     postgres_host: str
@@ -266,6 +277,25 @@ class Settings(BaseSettings):
             raise ValueError("APP_DB_USER must be a role of its own, not the agent's or admin's")
         if self.app_pool_min_size > self.app_pool_max_size:
             raise ValueError("APP_POOL_MIN_SIZE can't be larger than APP_POOL_MAX_SIZE")
+        return self
+
+    @model_validator(mode="after")
+    def _no_example_secrets_in_prod(self) -> Self:
+        """Audit QM-C1: in prod, refuse the placeholders of .env.example (`change-me…`,
+        `…_your_key_here`), so a copied example can't go live. Every secret is checked, also ones
+        added later; the message names the variables, never a value."""
+        if self.app_env != "prod":
+            return self
+        found = [
+            name.upper()
+            for name, value in self
+            if isinstance(value, SecretStr) and _is_placeholder(value.get_secret_value())
+        ]
+        if found:
+            raise ValueError(
+                f"APP_ENV=prod refuses the example values of {', '.join(found)} "
+                "(from .env.example): set real ones"
+            )
         return self
 
     @model_validator(mode="after")

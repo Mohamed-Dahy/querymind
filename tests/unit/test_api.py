@@ -292,6 +292,29 @@ def test_openapi_docs_describe_the_endpoints() -> None:
     assert set(spec["paths"]["/ask"]["post"]["responses"]) >= {"200", "422", "502", "504"}
 
 
+DOCS_PATHS = ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"]
+
+
+def test_with_docs_off_the_api_map_is_gone_and_the_api_still_works() -> None:
+    # Audit QM-C1: what APP_ENV=prod does at startup. A public server shouldn't hand out a
+    # map of every route; an unknown path's 404 is all anyone gets.
+    app = signed_in(create_app(pipeline=FakePipeline(), show_docs=False))
+    with TestClient(app) as client:
+        statuses = [client.get(path).status_code for path in DOCS_PATHS]
+        health = client.get("/health").status_code
+
+    assert statuses == [404, 404, 404, 404]
+    assert health == 200
+    assert "/ask" in app.openapi()["paths"]  # export_openapi.py still builds the schema
+
+
+def test_docs_are_on_by_default() -> None:
+    with client_for(FakePipeline()) as client:
+        statuses = [client.get(path).status_code for path in DOCS_PATHS]
+
+    assert statuses == [200, 200, 200, 200]
+
+
 def test_json_log_lines_include_extra_fields() -> None:
     record = logging.makeLogRecord(
         {"name": "querymind.audit", "levelname": "INFO", "msg": "ask", "outcome": "ok"}

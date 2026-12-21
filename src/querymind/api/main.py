@@ -2,7 +2,9 @@
 
     uv run uvicorn querymind.api.main:app --reload
 
-Then open http://127.0.0.1:8000/docs for interactive API docs.
+Then open http://127.0.0.1:8000/docs for interactive API docs. With APP_ENV=prod (the production
+compose) /docs, /redoc and /openapi.json don't exist (audit QM-C1): a public server shouldn't hand
+out a map of every route. scripts/export_openapi.py builds the schema without the routes.
 
 `create_app()` builds the app; tests call it with a fake pipeline. At startup the real app
 loads settings (failing fast if .env is wrong), sets up JSON logging and creates one Pipeline
@@ -110,6 +112,7 @@ def create_app(
     feedback: FeedbackStore | None = None,
     answer_cache: AnswerCache | None = None,
     allow_private_databases: bool = False,
+    show_docs: bool = True,
 ) -> FastAPI:
     """Build the app. Pass `pipeline` (and the others) in tests; leave `pipeline` out to build the
     real ones at startup, which then need logins set up (APP_DB_USER and JWT_SECRET, 5.1) and
@@ -145,9 +148,13 @@ def create_app(
             app.state.tracer = tracer or NoTracer()  # 9.1: tests trace only with a fake
             app.state.feedback = feedback  # 9.5
             app.state.answer_cache = answer_cache  # 9.2: what a 👎 clears
+            if not show_docs:
+                _hide_docs(app)
         else:
             configure_logging()
             settings = get_settings()  # raises ConfigError → the server refuses to start
+            if settings.app_env == "prod":  # audit QM-C1: before the first request is served
+                _hide_docs(app)
             secret = settings.require_logins()  # no logins = no API (ConfigError)
             # Step 0: one pool of app-database connections, shared by every store below.
             pool = AppPool(
@@ -296,6 +303,17 @@ def create_app(
     app.add_exception_handler(RequestValidationError, _handle_invalid_request)
     app.add_exception_handler(Exception, _handle_unexpected_error)
     return app
+
+
+def _hide_docs(app: FastAPI) -> None:
+    """Remove /docs, /redoc and /openapi.json (and Swagger's OAuth page): they then answer 404
+    like any unknown path. FastAPI adds them when the app is made, before the settings are read,
+    so they are taken out at startup. `app.openapi()` still builds the schema (the export)."""
+    hidden = {app.openapi_url, app.docs_url, app.redoc_url, app.swagger_ui_oauth2_redirect_url}
+    app.router.routes = [
+        route for route in app.router.routes if getattr(route, "path", None) not in hidden
+    ]
+    app.openapi_url = app.docs_url = app.redoc_url = app.swagger_ui_oauth2_redirect_url = None
 
 
 def _error(status: int, body: ErrorResponse) -> JSONResponse:

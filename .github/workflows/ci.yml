@@ -214,13 +214,22 @@ jobs:
       - uses: actions/checkout@v5
 
       # A throwaway .env: .env.example's values, plus the two secrets the API refuses to start
-      # without, made fresh for this run. The LLM key stays a placeholder: no question is asked.
+      # without, made fresh for this run. APP_ENV=prod (the prod compose) also refuses the example
+      # passwords and keys (audit QM-C1): fresh passwords, a fake Groq key (no question is asked),
+      # and no Google key (no schema index: the whole schema, as before).
       - name: Make a throwaway .env
         run: |
           cp .env.example .env
           sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
           key=$(python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())")
           sed -i "s|^SECRETS_KEY=.*|SECRETS_KEY=$key|" .env
+          for name in POSTGRES_ADMIN_PASSWORD ANALYST_RO_PASSWORD APP_DB_PASSWORD; do
+            sed -i "s|^$name=.*|$name=$(openssl rand -hex 16)|" .env
+          done
+          sed -i "s|^GROQ_API_KEY=.*|GROQ_API_KEY=gsk_ci_$(openssl rand -hex 16)|" .env
+          sed -i '/^GOOGLE_API_KEY=/d' .env
+          # Fails here, clearly, if .env.example gains a placeholder this step doesn't replace.
+          if grep -nE '^[A-Z_]+=(change-me|.*_here$)' .env; then exit 1; fi
 
       - name: Build both images
         run: docker compose -f docker-compose.prod.yml build
