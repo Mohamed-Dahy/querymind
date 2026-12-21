@@ -814,6 +814,9 @@ export interface paths {
         /**
          * Health
          * @description Liveness check: the server is up. It doesn't touch the DB or LLM (see DEV_GUIDE).
+         *
+         *     `async def` (audit QM-13): it runs on the event loop, not in a worker thread, so it still
+         *     answers when slow requests hold every thread (the container healthcheck must not fail then).
          */
         get: operations["health_health_get"];
         put?: never;
@@ -1996,7 +1999,7 @@ export interface components {
              * @description Which of QueryMind's limits was reached (rate_limited only)
              * @example questions_minute
              */
-            limit?: ("questions_minute" | "questions_day" | "questions_everyone" | "reruns" | "logins" | "signups" | "key_checks" | "connection_checks" | "member_adds") | null;
+            limit?: ("questions_minute" | "questions_day" | "questions_everyone" | "questions_at_once" | "questions_busy" | "reruns" | "logins" | "signups" | "key_checks" | "connection_checks" | "member_adds") | null;
             /**
              * Message
              * @example Only SELECT queries are allowed.

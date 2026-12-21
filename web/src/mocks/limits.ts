@@ -15,6 +15,8 @@ export const LIMIT_WAITS: Record<LimitName, number> = {
   questions_minute: 30,
   questions_day: 5 * 3600 + 20 * 60,
   questions_everyone: 2 * 3600 + 40 * 60,
+  questions_at_once: 5,
+  questions_busy: 5,
   reruns: 30,
   logins: 40,
   signups: 3600,

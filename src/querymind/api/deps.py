@@ -4,7 +4,7 @@ A route asks for `pipeline: AnswersQuestions = Depends(get_pipeline)` instead of
 so the app creates the pipeline once at startup and tests can hand in a fake.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from typing import Annotated, Protocol
 from uuid import UUID
 
@@ -221,18 +221,29 @@ def limit_questions(
     user: CurrentUser,
     limits: Annotated[RateLimits | None, Depends(get_limits)],
     llms: Annotated[WorkspaceLLMs | None, Depends(get_workspace_llms)],
-) -> None:
+) -> Iterator[None]:
     """Room for one more question (5.6). After the login check: a 401 comes before a 429.
 
-    The total for everyone counts only questions on our demo key (audit QM-07). Checked here,
-    before the route, so an over-limit stream is still a plain 429 and a refused question uses
-    up none of the user's own limits.
+    First a place among the questions running now (audit QM-13): per user, and for the whole
+    server, so slow questions can't take every worker thread from logins and the rest. It is
+    held until the response has ended (a stream: its last event, or the client leaving) and
+    given back however it ended. Then the per-minute, per-day and everyone limits; the total for
+    everyone counts only questions on our demo key (audit QM-07). Checked here, before the route,
+    so an over-limit stream is still a plain 429 and a refused question uses up none of the
+    user's own limits.
 
     Raises:
         RateLimitedError: over a limit (HTTP 429 with Retry-After).
     """
-    if limits is not None:
+    if limits is None:
+        yield
+        return
+    limits.start_question(user.user_id)
+    try:
         limits.check_question(user.user_id, demo_key=_on_demo_key(llms, user))
+        yield
+    finally:
+        limits.end_question(user.user_id)
 
 
 def _on_demo_key(llms: WorkspaceLLMs | None, user: AuthUser) -> bool:

@@ -74,6 +74,8 @@ export const LIMIT_TITLES = {
   questions_minute: "That's a lot of questions in a minute.",
   questions_day: "You've reached today's question limit.",
   questions_everyone: 'QueryMind has reached its daily limit for everyone.',
+  questions_at_once: 'One of your questions must finish first.',
+  questions_busy: 'QueryMind is busy right now.',
   reruns: "That's a lot of re-runs in a minute.",
   logins: 'Too many login attempts.',
   signups: 'Too many new accounts from here.',

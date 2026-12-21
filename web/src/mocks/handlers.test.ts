@@ -156,6 +156,7 @@ describe('mock API, streaming', () => {
     ['error: rate_limited', 'questions_minute'],
     ['limit: questions_day', 'questions_day'],
     ['limit: questions_everyone', 'questions_everyone'],
+    ['limit: questions_at_once', 'questions_at_once'],
   ] as const)(
     '"%s" is a plain 429 before any step, naming its limit (U7.5)',
     async (question, limit) => {

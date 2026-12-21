@@ -98,6 +98,7 @@ QueryMind runs SQL written by an AI, so the database is protected in layers:
   own conversations: someone else's reads as "doesn't exist". A test calls every route without a login.
 - **Rate limits.** Per user (10 questions a minute, 200 a day), for everyone together on our demo LLM key
   (1,000 questions a day; a workspace on its own key doesn't count toward it), on re-runs, and on logins per address and per email, so passwords can't be guessed in bulk.
+  At most 3 questions running at once per user and 24 in all, so slow questions can't block logins.
   Over a limit: HTTP 429 with `Retry-After`, and the web UI counts down.
 - **Bring your own LLM key.** A workspace admin picks a provider from a fixed list (Groq, Gemini, OpenAI,
   OpenRouter, DeepSeek, Together, Anthropic), a model and a key; one tiny test call checks them before saving, and

@@ -2,6 +2,8 @@
   "questions_minute": "You can ask 10 questions a minute. Please wait a moment before asking again.",
   "questions_day": "You can ask 200 questions a day, and you've reached that. Each one counts for 24 hours.",
   "questions_everyone": "QueryMind has answered as many questions today as it can for everyone. Please try again later.",
+  "questions_at_once": "You can have 3 questions running at once. Please wait for one of them to finish.",
+  "questions_busy": "QueryMind is answering as many questions as it can right now. Please try again in a few seconds.",
   "reruns": "You can re-run 30 questions a minute. Please wait a moment.",
   "logins": "Too many login attempts. Please wait a moment before trying again.",
   "signups": "Too many new accounts from here. Please try again later.",

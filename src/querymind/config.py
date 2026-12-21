@@ -101,6 +101,11 @@ class Settings(BaseSettings):
     rate_questions_per_day: int = Field(default=200, ge=1)  # per user
     rate_questions_total_per_day: int = Field(default=1000, ge=1)  # all, on the demo key only
     rate_reruns_per_minute: int = Field(default=30, ge=1)  # per user
+    # Questions running at the same time (audit QM-13). Each holds one of the API's 40 worker
+    # threads while it waits on the LLM or the database; the total leaves the rest for logins,
+    # the health check and every other request.
+    rate_questions_at_once_per_user: int = Field(default=3, ge=1)
+    rate_questions_at_once_total: int = Field(default=24, ge=1)
     rate_logins_per_ip_per_minute: int = Field(default=10, ge=1)
     rate_logins_per_email_per_minute: int = Field(default=5, ge=1)
     rate_signups_per_ip_per_hour: int = Field(default=5, ge=1)

@@ -2002,6 +2002,8 @@
                   "questions_minute",
                   "questions_day",
                   "questions_everyone",
+                  "questions_at_once",
+                  "questions_busy",
                   "reruns",
                   "logins",
                   "signups",
@@ -9483,7 +9485,7 @@
     },
     "/health": {
       "get": {
-        "description": "Liveness check: the server is up. It doesn't touch the DB or LLM (see DEV_GUIDE).",
+        "description": "Liveness check: the server is up. It doesn't touch the DB or LLM (see DEV_GUIDE).\n\n`async def` (audit QM-13): it runs on the event loop, not in a worker thread, so it still\nanswers when slow requests hold every thread (the container healthcheck must not fail then).",
         "operationId": "health_health_get",
         "responses": {
           "200": {

@@ -539,6 +539,10 @@ def _stream_answer(
 
 
 @router.get("/health", response_model=HealthResponse, tags=["ops"])
-def health() -> HealthResponse:
-    """Liveness check: the server is up. It doesn't touch the DB or LLM (see DEV_GUIDE)."""
+async def health() -> HealthResponse:
+    """Liveness check: the server is up. It doesn't touch the DB or LLM (see DEV_GUIDE).
+
+    `async def` (audit QM-13): it runs on the event loop, not in a worker thread, so it still
+    answers when slow requests hold every thread (the container healthcheck must not fail then).
+    """
     return HealthResponse(status="ok", version=__version__)
