@@ -173,6 +173,10 @@
     "status": 409,
     "message": "They are already a member of this workspace."
   },
+  "email_not_verified": {
+    "status": 409,
+    "message": "Their email isn't verified yet. Ask them to verify it on their Alerts page (it sends them a link), then add them again."
+  },
   "last_admin": {
     "status": 409,
     "message": "A workspace needs an admin: make someone else an admin first."

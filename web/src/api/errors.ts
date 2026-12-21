@@ -49,6 +49,7 @@ export const ERROR_TITLES = {
   member_not_found: "That person isn't a member of this workspace.",
   account_not_found: 'No account has that email.',
   already_member: 'They are already a member.',
+  email_not_verified: "Their email isn't verified yet.",
   last_admin: 'The workspace needs an admin.',
   watch_not_found: 'Watch not found.',
   watch_limit: "You've reached the most watches.",
