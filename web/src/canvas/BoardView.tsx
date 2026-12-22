@@ -6,9 +6,12 @@
  * ("Asking 2 of 5…", in a live region), and one card per question that fills in as its answer
  * arrives: its chart when one fits, else the answer in words. A failure stops the board, and the
  * cards not asked say so. After a reload the conversation shows as ordinary cells (ADR 029).
+ * While it is planned or asked, a Stop button ends it: no more of its questions go out (QM-25).
  */
+import { Square } from 'lucide-react'
 import { lazy, Suspense } from 'react'
 
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 
 import { chartFromSpec } from './pickChart'
@@ -28,30 +31,48 @@ function progress(board: Board): string {
     case 'done':
       return `All ${board.questions.length} answered.`
     case 'stopped':
-      return `Stopped after ${asked} of ${board.questions.length}: ${board.error?.message ?? ''}`
+      if (board.questions.length === 0) return 'Stopped while planning. No question was asked.'
+      return `Stopped after ${asked} of ${board.questions.length}${board.error ? `: ${board.error.message}` : '.'}`
     case 'failed':
       return `The board couldn't be planned: ${board.error?.message ?? ''}`
   }
 }
 
-export function BoardView({ board, cells }: { board: Board; cells: readonly Cell[] }) {
+type BoardViewProps = {
+  board: Board
+  cells: readonly Cell[]
+  /** Stops the board while it is planned or asked (CanvasProvider.stopBoard). */
+  onStop?: () => void
+}
+
+export function BoardView({ board, cells, onStop }: BoardViewProps) {
+  const running = board.status === 'planning' || board.status === 'asking'
   return (
     <section aria-labelledby="board-title" className="space-y-4">
-      <header className="space-y-1">
-        <h2 id="board-title" className="font-heading text-2xl font-semibold tracking-tight">
-          {board.title ?? 'Your board'}
-        </h2>
-        <p className="text-sm text-fg-muted">From: {board.request}</p>
-        <p
-          role="status"
-          className={
-            board.status === 'failed' || board.status === 'stopped'
-              ? 'text-sm text-warn'
-              : 'text-sm text-fg-muted'
-          }
-        >
-          {progress(board)}
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <h2 id="board-title" className="font-heading text-2xl font-semibold tracking-tight">
+            {board.title ?? 'Your board'}
+          </h2>
+          <p className="text-sm text-fg-muted">From: {board.request}</p>
+          <p
+            role="status"
+            className={
+              board.status === 'failed' || board.status === 'stopped'
+                ? 'text-sm text-warn'
+                : 'text-sm text-fg-muted'
+            }
+          >
+            {progress(board)}
+          </p>
+        </div>
+        {running && onStop !== undefined && (
+          // Named with the board's title ("Stop, Sales overview"), like a cell's Stop.
+          <Button type="button" variant="outline" aria-describedby="board-title" onClick={onStop}>
+            <Square aria-hidden="true" />
+            Stop
+          </Button>
+        )}
       </header>
       {board.questions.length > 0 && (
         <ol aria-label="Board" className="grid gap-4 md:grid-cols-2">

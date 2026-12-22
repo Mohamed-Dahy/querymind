@@ -16,7 +16,12 @@ import { EmptyCanvas } from '@/canvas/EmptyCanvas'
 import { FirstRunHint } from '@/canvas/FirstRunHint'
 import { NEW_CONVERSATION, type Cell as CellData } from '@/canvas/state'
 import { railFrom, repairAnnouncement } from '@/canvas/trace'
-import { useBuildBoard, useConversation, type DraftState } from '@/canvas/useConversation'
+import {
+  useBuildBoard,
+  useConversation,
+  useStopBoard,
+  type DraftState,
+} from '@/canvas/useConversation'
 import { formatWait } from '@/canvas/wait'
 import { Button } from '@/components/ui/button'
 import { DatabaseSwitcher } from '@/layout/DatabaseSwitcher'
@@ -72,6 +77,7 @@ function Canvas({ conversationId }: { conversationId: string | undefined }) {
   // The cells shown as a list: on a board (7.3), only those that aren't its cards.
   const listed = board === undefined ? cells : cells.filter(({ id }) => !board.cellIds.includes(id))
   const buildBoard = useBuildBoard()
+  const stopBoard = useStopBoard()
   const composer = useRef<ComposerHandle>(null)
   const followUpNoteId = useId()
 
@@ -172,7 +178,17 @@ function Canvas({ conversationId }: { conversationId: string | undefined }) {
         <div className="mt-8 flex-1 space-y-8">
           {/* A dashboard from one sentence (7.3): its questions as cards; any later follow-up
               below it as an ordinary cell. */}
-          {board !== undefined && <BoardView board={board} cells={cells} />}
+          {board !== undefined && (
+            <BoardView
+              board={board}
+              cells={cells}
+              onStop={() => {
+                stopBoard(board.id)
+                // The Stop button goes away: keep the keyboard focus, in the composer.
+                composer.current?.focus()
+              }}
+            />
+          )}
           {board !== undefined && listed.length === 0 ? null : cells.length === 0 &&
             saved.isFetching ? (
             <div aria-hidden="true" className="space-y-3">

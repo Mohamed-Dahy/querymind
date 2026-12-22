@@ -60,9 +60,11 @@ export type SavedInfo = {
 /**
  * A dashboard from one sentence (7.3, U7.7c): planned by the API, then its questions are asked one
  * after another in this conversation. `cellIds[i]` is the cell of `questions[i]`, once asked.
- * `stopped`: a question failed (a limit, say), so the rest weren't asked; `error` says why.
+ * `stopped`: a question failed (a limit, say) or the user pressed Stop, so the rest weren't asked;
+ * `error` says why. `id`: which board run this is, for its Stop button (CanvasProvider.stopBoard).
  */
 export type Board = {
+  id: string
   request: string
   status: 'planning' | 'asking' | 'done' | 'stopped' | 'failed'
   title?: string
@@ -101,7 +103,7 @@ export type ConversationAction =
   | { type: 'retried'; cellId: string }
   | { type: 'rerun'; cellId: string; result: RerunResult }
   // A dashboard (7.3): started, planned, one of its questions asked, ended.
-  | { type: 'boardStarted'; request: string }
+  | { type: 'boardStarted'; boardId: string; request: string }
   | { type: 'boardPlanned'; title: string; questions: string[] }
   | { type: 'boardAsked'; cellId: string }
   | { type: 'boardEnded'; status: 'done' | 'stopped' | 'failed'; error?: CellError }
@@ -174,7 +176,13 @@ export function conversationReducer(state: Conversation, action: ConversationAct
     case 'boardStarted':
       return {
         ...state,
-        board: { request: action.request, status: 'planning', questions: [], cellIds: [] },
+        board: {
+          id: action.boardId,
+          request: action.request,
+          status: 'planning',
+          questions: [],
+          cellIds: [],
+        },
       }
     case 'boardPlanned':
       if (state.board === undefined) return state

@@ -1,10 +1,11 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MOCK_BOARD } from '@/mocks/boards'
 import { answer } from '@/mocks/fixtures'
+import { STREAM_URL } from '@/mocks/handlers'
 import { server } from '@/mocks/server'
 import { renderApp } from '@/test/render'
 
@@ -16,7 +17,11 @@ const EMPTY: Conversation = { id: null, cells: [] }
 
 describe('the board in the canvas state', () => {
   it('goes planning → asking → its cells → stopped, saying why', () => {
-    let state = conversationReducer(EMPTY, { type: 'boardStarted', request: 'sales overview' })
+    let state = conversationReducer(EMPTY, {
+      type: 'boardStarted',
+      boardId: 'b1',
+      request: 'sales overview',
+    })
     expect(state.board?.status).toBe('planning')
 
     state = conversationReducer(state, {
@@ -42,6 +47,7 @@ describe('the board in the canvas state', () => {
 
 describe('BoardView', () => {
   const board: Board = {
+    id: 'b1',
     request: 'Build me a sales overview',
     status: 'stopped',
     title: 'Sales overview',
@@ -77,12 +83,50 @@ describe('BoardView', () => {
   it('says it is planning before there are questions', () => {
     render(
       <BoardView
-        board={{ request: 'sales', status: 'planning', questions: [], cellIds: [] }}
+        board={{ id: 'b1', request: 'sales', status: 'planning', questions: [], cellIds: [] }}
         cells={[]}
       />,
     )
     expect(screen.getByRole('status')).toHaveTextContent('Planning the board…')
     expect(screen.queryByRole('list', { name: 'Board' })).not.toBeInTheDocument()
+  })
+
+  it('has a Stop button while it is planned or asked, and none once it ended', async () => {
+    const onStop = vi.fn<() => void>()
+    const planning: Board = {
+      id: 'b1',
+      request: 'sales',
+      status: 'planning',
+      questions: [],
+      cellIds: [],
+    }
+    const { rerender } = render(<BoardView board={planning} cells={[]} onStop={onStop} />)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(onStop).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Stop' })).toHaveAccessibleDescription('Your board')
+
+    rerender(<BoardView board={{ ...board, status: 'asking' }} cells={cells} onStop={onStop} />)
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
+
+    rerender(<BoardView board={board} cells={cells} onStop={onStop} />)
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+  })
+
+  it('says a board stopped while planning asked nothing, and one stopped between questions where', () => {
+    const { rerender } = render(
+      <BoardView
+        board={{ id: 'b1', request: 'sales', status: 'stopped', questions: [], cellIds: [] }}
+        cells={[]}
+      />,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Stopped while planning. No question was asked.',
+    )
+
+    const { error: _error, ...noReason } = board
+    rerender(<BoardView board={{ ...noReason, cellIds: ['done'] }} cells={cells} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Stopped after 1 of 3.')
   })
 })
 
@@ -101,15 +145,45 @@ describe('Build a board in the composer', () => {
   })
 })
 
+/** How many questions the app sent from now on (POST /api/ask/stream). */
+function countQuestions() {
+  let count = 0
+  server.events.on('request:start', ({ request }) => {
+    if (new URL(request.url).pathname === STREAM_URL) count += 1
+  })
+  return () => count
+}
+
+/** The plan request waits until the test lets it answer, so the board stays in "planning". */
+function holdPlan() {
+  let release = () => {}
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  server.use(
+    http.post('/api/boards/plan', async () => {
+      await released
+      return HttpResponse.json(MOCK_BOARD)
+    }),
+  )
+  return release
+}
+
+/** Long enough for a plan that was let go to have sent its first question, if it still could. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 300))
+
+afterEach(() => server.events.removeAllListeners())
+
 describe('a board on the canvas (fake API)', () => {
   async function build() {
-    renderApp('/')
+    const rendered = renderApp('/')
     const user = userEvent.setup()
     await user.type(
       await screen.findByRole('textbox', { name: 'Your question' }),
       'Build me a sales overview',
     )
     await user.click(screen.getByRole('button', { name: 'Build a board' }))
+    return { user, ...rendered }
   }
 
   it('plans, then asks each question in turn until all are answered', async () => {
@@ -137,5 +211,101 @@ describe('a board on the canvas (fake API)', () => {
     ).toBeInTheDocument()
     const cards = within(screen.getByRole('list', { name: 'Board' })).getAllByRole('listitem')
     expect(cards[2]).toHaveTextContent('Not asked.')
+  })
+
+  // Audit QM-25: a board being planned could not be stopped, and starting over didn't stop it.
+  it('Stop while planning: none of its questions are asked', async () => {
+    const release = holdPlan()
+    const asked = countQuestions()
+    const { user } = await build()
+    expect(await screen.findByText('Planning the board…')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Stop' }))
+
+    expect(
+      await screen.findByText('Stopped while planning. No question was asked.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Your question' })).toHaveFocus()
+    release()
+    await settle()
+    expect(asked()).toBe(0)
+  })
+
+  it('a new conversation while planning: the planned questions are not sent into it', async () => {
+    const release = holdPlan()
+    const asked = countQuestions()
+    const { user } = await build()
+    await screen.findByText('Planning the board…')
+
+    // By name: the board's own <header> is a "banner" too.
+    await user.click(screen.getByRole('button', { name: /New conversation/ }))
+    release()
+    await settle()
+
+    expect(asked()).toBe(0)
+    expect(screen.queryByRole('heading', { level: 2, name: 'Your board' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { level: 2, name: 'Sales overview' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('a workspace switch while planning: no question goes out with the new token', async () => {
+    const release = holdPlan()
+    const asked = countQuestions()
+    const { user } = await build()
+    await screen.findByText('Planning the board…')
+
+    await user.click(screen.getByRole('button', { name: 'Account' }))
+    await user.click(await screen.findByRole('button', { name: /Switch to Acme Sales/ }))
+    await screen.findByText('Switched to Acme Sales.')
+    release()
+    await settle()
+
+    expect(asked()).toBe(0)
+  })
+
+  it('no question can be typed in while it is planned: Ask waits', async () => {
+    const release = holdPlan()
+    const asked = countQuestions()
+    const { user } = await build()
+    await screen.findByText('Planning the board…')
+
+    await user.type(screen.getByRole('textbox', { name: 'Your question' }), 'How many orders?')
+    const ask = screen.getByRole('button', { name: 'Asking…' })
+    expect(ask).toHaveAttribute('aria-disabled', 'true')
+    await user.click(ask)
+    release()
+
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Sales overview' }),
+    ).toBeInTheDocument()
+    await screen.findByText('All 3 answered.', {}, { timeout: 10_000 })
+    expect(asked()).toBe(3) // the board's three, not the typed one
+  })
+
+  it('Stop while asking: that question stops, and the rest are not asked', async () => {
+    server.use(
+      http.post('/api/boards/plan', () =>
+        HttpResponse.json({
+          ...MOCK_BOARD,
+          questions: ['stream: stuck sales per month', 'Top 10 customers', 'Orders per country'],
+        }),
+      ),
+    )
+    const asked = countQuestions()
+    const { user } = await build()
+    await screen.findByText('Asking 1 of 3…')
+
+    await user.click(screen.getByRole('button', { name: 'Stop' }))
+
+    expect(
+      await screen.findByText(/^Stopped after 1 of 3: A step that was already running/),
+    ).toBeInTheDocument()
+    const cards = within(screen.getByRole('list', { name: 'Board' })).getAllByRole('listitem')
+    expect(cards[1]).toHaveTextContent('Not asked.')
+    expect(cards[2]).toHaveTextContent('Not asked.')
+    await settle()
+    expect(asked()).toBe(1) // only the stuck one
   })
 })
