@@ -4,7 +4,8 @@ import asyncio
 import logging
 import threading
 import time
-from datetime import datetime
+from collections.abc import Callable
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -160,3 +161,72 @@ def test_a_watch_that_outlasts_the_wait_is_left_behind_with_a_warning(
 
     assert not ended
     assert "still running a watch" in caplog.text
+
+
+# --- The daily clean-up (audit QM-19, QM-20) ------------------------------------------------
+
+
+class FakeHousekeeping:
+    def __init__(self, runner: FakeRunner | None = None, *, fail: bool = False) -> None:
+        self.runs: list[int] = []  # how many watches had run when each clean-up started
+        self.runner = runner
+        self.fail = fail
+        self.stop: Callable[[], bool] | None = None
+
+    def run(self, *, stop: Callable[[], bool]) -> dict[str, int]:
+        self.stop = stop
+        self.runs.append(len(self.runner.ran) if self.runner else 0)
+        if self.fail:
+            raise StoreUnavailableError("The daily clean-up couldn't run.")
+        return {"refresh_tokens": 3}
+
+
+def test_the_clean_up_runs_at_the_first_tick_then_once_a_day_after_the_watches() -> None:
+    clock = {"now": NOW}
+    store, runner = FakeWatches(), FakeRunner()
+    housekeeping = FakeHousekeeping(runner)
+    loop = SchedulerLoop(store, runner, clock=lambda: clock["now"], housekeeping=housekeeping)
+
+    store.due = [a_watch()]
+    loop.tick()  # at start
+    clock["now"] = NOW + timedelta(hours=23, minutes=59)
+    loop.tick()  # not yet a day
+    clock["now"] = NOW + timedelta(days=1)
+    loop.tick()  # a day later
+
+    assert housekeeping.runs == [1, 1]  # twice, each after that tick's watch had run
+
+
+def test_a_failed_clean_up_waits_for_tomorrow_and_never_stops_the_watches(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = {"now": NOW}
+    store, runner = FakeWatches(), FakeRunner()
+    housekeeping = FakeHousekeeping(fail=True)
+    loop = SchedulerLoop(store, runner, clock=lambda: clock["now"], housekeeping=housekeeping)
+
+    with caplog.at_level(logging.WARNING, logger="querymind.scheduler.loop"):
+        store.due = [a_watch()]
+        assert loop.tick() == 1
+        clock["now"] = NOW + timedelta(minutes=1)
+        store.due = [a_watch()]
+        assert loop.tick() == 1
+
+    assert len(runner.ran) == 2  # both minutes' watches ran
+    assert len(housekeeping.runs) == 1  # not every minute
+    assert "runs again tomorrow" in caplog.text
+
+
+def test_no_clean_up_starts_once_stopping_and_one_running_is_told_to_stop() -> None:
+    housekeeping = FakeHousekeeping()
+    loop = SchedulerLoop(FakeWatches(), FakeRunner(), clock=lambda: NOW, housekeeping=housekeeping)
+    loop.tick()
+    assert housekeeping.stop is not None and housekeeping.stop() is False  # asked between batches
+
+    loop.stop()
+    assert housekeeping.stop() is True
+    stopped = FakeHousekeeping()
+    late = SchedulerLoop(FakeWatches(), FakeRunner(), clock=lambda: NOW, housekeeping=stopped)
+    late.stop()
+    late.tick()  # a tick already under way when the stop came
+    assert stopped.runs == []

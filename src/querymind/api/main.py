@@ -80,6 +80,7 @@ from querymind.store.connections import ConnectionStore
 from querymind.store.conversations import ConversationStore, create_store, load_history
 from querymind.store.email_checks import EmailCheckStore
 from querymind.store.feedback import FeedbackStore
+from querymind.store.housekeeping import Housekeeping
 from querymind.store.llm_keys import LLMKeyStore
 from querymind.store.members import MemberStore
 from querymind.store.onboarding import OnboardingStore
@@ -260,6 +261,7 @@ def create_app(
                         app_base_url=settings.app_base_url,
                     ),
                     interval_seconds=settings.scheduler_interval_seconds,
+                    housekeeping=Housekeeping(settings, connect=app_db),  # audit QM-19, QM-20
                 )
                 scheduler_task = asyncio.create_task(scheduler.run_forever())
             logger.info(

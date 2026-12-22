@@ -21,6 +21,11 @@ leave a tick running in its thread while the app closed the database pool under 
 running then lost its status and audit line. Now `stop` asks the tick to finish the watch running
 now and run no other; the watches it had claimed but not started are given back (their next run
 as before the claim), and the app waits for the tick before it closes the pool.
+
+The daily clean-up (audit QM-19, QM-20): after its watches, a tick deletes expired rows
+(store/housekeeping.py) if the last clean-up was a day ago or more: at the first tick after a
+start, then once a day. On every API copy (each delete is harmless twice). A failure waits for
+the next day, like a success: it is logged, and the watches never wait for it.
 """
 
 import asyncio
@@ -28,7 +33,7 @@ import logging
 import threading
 from collections.abc import Callable
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from querymind.scheduler.runner import RunResult
@@ -41,6 +46,7 @@ INTERVAL_SECONDS = 60.0
 # How long shutdown waits for the watch running now. A run's database round trips are each
 # capped (QM-12) and its email has a 10 s timeout; past this the app stops anyway.
 SHUTDOWN_WAIT_SECONDS = 60.0
+HOUSEKEEPING_EVERY = timedelta(days=1)
 
 
 class ClaimsWatches(Protocol):
@@ -51,6 +57,10 @@ class ClaimsWatches(Protocol):
 
 class RunsWatches(Protocol):
     def run(self, watch: Watch, now: datetime) -> RunResult: ...
+
+
+class CleansUp(Protocol):
+    def run(self, *, stop: Callable[[], bool]) -> dict[str, int]: ...
 
 
 def _utc_now() -> datetime:
@@ -67,9 +77,12 @@ class SchedulerLoop:
         *,
         interval_seconds: float = INTERVAL_SECONDS,
         clock: Callable[[], datetime] = _utc_now,
+        housekeeping: CleansUp | None = None,
     ) -> None:
         self._watches = watches
         self._runner = runner
+        self._housekeeping = housekeeping
+        self._next_clean_up: datetime | None = None  # None: at the first tick
         self._interval = interval_seconds
         self._clock = clock
         self._store_down = False  # warned already: say it once, not every minute
@@ -113,7 +126,21 @@ class SchedulerLoop:
                 "watch ran",
                 extra={"watch_id": str(watch.id), "fired": result.fired, "failed": result.failed},
             )
+        self._clean_up_if_due(now)
         return len(due)
+
+    def _clean_up_if_due(self, now: datetime) -> None:
+        if self._housekeeping is None or self._stopping.is_set():
+            return
+        if self._next_clean_up is not None and now < self._next_clean_up:
+            return
+        self._next_clean_up = now + HOUSEKEEPING_EVERY  # set first: a failure isn't retried
+        try:
+            deleted = self._housekeeping.run(stop=self._stopping.is_set)
+        except StoreError:
+            logger.warning("daily clean-up failed; it runs again tomorrow")
+            return
+        logger.info("daily clean-up done", extra={"deleted": deleted})
 
     def _give_back(self, watches: list[Watch], claimed_at: datetime) -> None:
         try:

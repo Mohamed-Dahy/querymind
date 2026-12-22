@@ -20,7 +20,8 @@ Scope: one cache per database. The demo's is shared by everyone (public sample d
 database's is its connection's, so its workspace's alone (a saved connection belongs to one).
 `schema_tag` ties entries to the schema and definitions the SQL was written for: a changed schema
 starts a fresh cache. Entries expire after `CACHE_TTL_DAYS`, and a scope keeps at most
-`CACHE_MAX_ENTRIES` (the least recently used go first, audit QM-19). Only result-free facts are
+`CACHE_MAX_ENTRIES` (the least recently used go first; expired ones in the daily clean-up, audit
+QM-19). Only result-free facts are
 kept: the question, its SQL, its tables, what it cost; never rows.
 """
 
@@ -430,12 +431,8 @@ class PostgresAnswerCache:
                         cost_usd,
                     ),
                 )
-                # Expired entries go when new ones come: no job to run.
-                conn.execute(
-                    "DELETE FROM querymind_app.answer_cache "
-                    "WHERE created_at < now() - make_interval(days => %s)",
-                    (self._ttl_days,),
-                )
+                # Expired entries go in the daily clean-up (store/housekeeping.py, audit QM-19);
+                # a lookup ignores them meanwhile.
                 # At most CACHE_MAX_ENTRIES per scope (audit QM-19): a similar-question lookup
                 # reads every entry of its scope (no approximate index, on purpose), so this is
                 # what bounds its work. The least recently used go first: stored or reused.
