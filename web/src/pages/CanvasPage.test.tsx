@@ -349,7 +349,8 @@ describe('CanvasPage', () => {
   })
 
   it('an answer from the fallback has no rail: there were no steps to show', async () => {
-    server.use(http.post(STREAM_URL, () => HttpResponse.error()))
+    // A proxy's 502 without our body: the one kind of break that falls back (audit QM-28).
+    server.use(http.post(STREAM_URL, () => new HttpResponse(null, { status: 502 })))
     const user = userEvent.setup()
     renderApp('/')
 
@@ -359,10 +360,10 @@ describe('CanvasPage', () => {
     expect(screen.queryByRole('list', { name: 'Agent steps' })).not.toBeInTheDocument()
   })
 
-  it('a stream that breaks before any event falls back to POST /ask, and answers', async () => {
+  it('a proxy that can’t hand the stream on: falls back to POST /ask once, and answers', async () => {
     let plain = 0
     server.use(
-      http.post(STREAM_URL, () => HttpResponse.error()),
+      http.post(STREAM_URL, () => new HttpResponse(null, { status: 502 })),
       http.post(ASK_URL, async ({ request }) => {
         plain += 1
         return HttpResponse.json(replyFor((await request.json()) as AskRequest))

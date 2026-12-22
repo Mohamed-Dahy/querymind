@@ -11,6 +11,7 @@ import { ApiError } from './client'
 import {
   askStream,
   createSseParser,
+  type ChangeRequest,
   STREAM_IDLE_TIMEOUT_MS,
   type StreamEvent,
   type TraceEvent,
@@ -246,17 +247,54 @@ describe('askStream', () => {
 })
 
 describe('the fallback to POST /ask', () => {
+  // Only when something in between answered instead of the API: the question never ran.
   it.each([
-    ['a network failure', () => HttpResponse.error()],
-    ['a gateway error without our body', () => new Response(null, { status: 502 })],
+    ['a proxy’s 502 without our body', () => new Response(null, { status: 502 })],
+    ['a proxy’s 503 without our body', () => new Response(null, { status: 503 })],
     ['a page instead of a stream', () => new Response('<html>', { status: 200 })],
-    ['a stream with no events', () => chunked([])],
-  ])('%s before any event asks once, and answers', async (_name, response) => {
+  ])('%s asks once, and answers', async (_name, response) => {
     const calls = serve(response as () => Response)
 
     await expect(askStream({ question: 'q' }, { onEvent: () => {} })).resolves.toEqual(answer)
 
     expect(calls.plain).toBe(1)
+  })
+
+  // Audit QM-28: each of these may leave the first run going on the server; a second one would
+  // run, cost and save the question twice.
+  it.each([
+    ['a network failure', 'api_unreachable', () => HttpResponse.error()],
+    ['a 504 after the proxy waited', 'api_unreachable', () => new Response(null, { status: 504 })],
+    ['a 500 page', 'bad_response', () => new Response('<html>', { status: 500 })],
+    ['a stream with no events', 'stream_interrupted', () => chunked([])],
+  ])('%s does not ask again (%s)', async (_name, code, response) => {
+    const calls = serve(response as () => Response)
+
+    await expect(askStream({ question: 'q' }, { onEvent: () => {} })).rejects.toMatchObject({
+      code,
+    })
+    expect(calls.plain).toBe(0)
+  })
+
+  it('a "Why did it change?" question never falls back: it has no plain route', async () => {
+    const calls = serve(() => new Response(null, { status: 502 }))
+    server.use(
+      http.post(
+        `${STREAM_URL.replace('/stream', '')}/change/stream`,
+        () => new Response(null, { status: 502 }),
+      ),
+    )
+    const change: ChangeRequest = {
+      measure: 'sales',
+      period_column: 'month',
+      before: '1997-01',
+      after: '1997-02',
+    }
+
+    await expect(
+      askStream({ question: 'Why?', conversation_id: 'c1', change }, { onEvent: () => {} }),
+    ).rejects.toMatchObject({ code: 'stream_interrupted' })
+    expect(calls.plain).toBe(0)
   })
 
   it('after the first event there is no fallback: the run has started', async () => {
@@ -270,7 +308,7 @@ describe('the fallback to POST /ask', () => {
 
   it('a failing fallback reports its own error', async () => {
     server.use(
-      http.post(STREAM_URL, () => HttpResponse.error()),
+      http.post(STREAM_URL, () => new Response(null, { status: 502 })),
       http.post(ASK_URL, () =>
         HttpResponse.json({ error: 'db_unavailable', message: 'No database.' }, { status: 503 }),
       ),
@@ -330,15 +368,16 @@ describe('stopping and timeouts', () => {
     expect(closed).toHaveBeenCalledOnce()
   })
 
-  it('silence before any event falls back to POST /ask', async () => {
+  // Audit QM-28: this used to fall back, while the first run could still be working.
+  it('silence before any event is a lost connection too: no second run', async () => {
     vi.useFakeTimers()
     const urls = stubOpenStream()
 
-    const asked = askStream({ question: 'q' }, { onEvent: () => {} })
+    const failure = askStream({ question: 'q' }, { onEvent: () => {} }).catch((e: unknown) => e)
     await vi.advanceTimersByTimeAsync(STREAM_IDLE_TIMEOUT_MS)
 
-    await expect(asked).resolves.toEqual(answer)
-    expect(urls).toEqual(['/api/ask/stream', '/api/ask'])
+    expect(await failure).toMatchObject({ code: 'stream_interrupted' })
+    expect(urls).toEqual(['/api/ask/stream'])
   })
 
   it('silence after an event means the connection was lost', async () => {

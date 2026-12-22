@@ -181,7 +181,8 @@ const PER_MONTH = /\bper month\b|\bmonthly\b/i
 const ONE_NUMBER = /^how many customers\b/i
 // U2's repair loop. "in each": "How many orders did each country place?" stays a plain answer.
 const NEEDS_REPAIR = /\bin each country\b/i
-// Mock mode only: "stream: broken" makes the stream fail at once, so the UI falls back to POST /ask.
+// Mock mode only: "stream: broken" answers like a proxy that can't hand the stream on (a 502 without
+// our body), so the UI falls back to POST /ask: the one case it may (audit QM-28).
 const BROKEN_STREAM = /\bstream:\s*broken\b/i
 // Mock mode only: "stream: stuck" sends a few steps and then waits forever, to try the Stop button.
 const STUCK_STREAM = /\bstream:\s*stuck\b/i
@@ -376,7 +377,7 @@ export const handlers = [
       const { message } = errors[refused]
       return streamOf([{ type: 'error', error: { error: refused, message } }])
     }
-    if (BROKEN_STREAM.test(body.question)) return HttpResponse.error()
+    if (BROKEN_STREAM.test(body.question)) return new HttpResponse(null, { status: 502 })
     if (STUCK_STREAM.test(body.question)) return streamOf(answerStream.slice(0, 5), { stuck: true })
     // A limit refuses before the stream starts: a plain 429, as the real API sends.
     const limit = LIMIT_PREFIX.exec(body.question)?.[1]?.toLowerCase()
