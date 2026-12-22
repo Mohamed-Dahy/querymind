@@ -2,7 +2,7 @@
 # Fails when more than one question that passed in evals/ci_baseline.json fails now.
 #
 # Only on changes that can move accuracy (it spends free-tier LLM quota: ~45K Groq tokens a run).
-# Forked PRs don't get secrets, so the job is skipped there instead of failing.
+# Forked PRs and Dependabot's runs don't get the secrets, so the job is skipped there instead of failing.
 name: Evals
 
 on:
@@ -41,7 +41,13 @@ permissions:
 jobs:
   evals:
     name: Accuracy gate (12 golden questions)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Skipped where there are no secrets: PRs from forks, and Dependabot's runs (they get only
+    # Dependabot secrets, so the real keys would be empty and the gate red). After a merge, the push to
+    # main runs the gate with the keys.
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
