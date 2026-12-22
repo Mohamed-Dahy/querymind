@@ -8,9 +8,14 @@ import { RouterProvider } from 'react-router/dom'
 import { createQueryClient } from './api/queryClient.ts'
 import { Toaster } from './components/ui/sonner.tsx'
 import './index.css'
+import { listenForStaleChunks } from './lib/staleChunks.ts'
 import { initTheme } from './lib/theme.ts'
 import { MotionProvider } from './motion/MotionProvider.tsx'
 import { createAppRouter } from './router.tsx'
+
+// First, before anything lazy loads: a tab left open over a deploy reloads once when a file of the
+// old build is gone (lib/staleChunks.ts, audit QM-24).
+listenForStaleChunks()
 
 const root = document.getElementById('root')
 if (!root) {
