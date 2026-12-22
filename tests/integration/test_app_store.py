@@ -306,6 +306,33 @@ def test_a_table_in_use_stops_setup_in_lock_timeout_not_later(
     assert waited < 3  # gave up after 300 ms, not when the reader finished (never, here)
 
 
+def test_an_older_database_moves_learned_examples_to_the_hashed_wording(
+    settings: Settings,
+) -> None:
+    # Audit QM-22: the unique constraint on the raw question is replaced by one on its md5.
+    with psycopg.connect(settings.admin_conninfo()) as admin:
+        admin.execute(f"DROP INDEX {SCHEMA}.learned_examples_wording")
+        admin.execute(
+            f"ALTER TABLE {SCHEMA}.learned_examples ADD CONSTRAINT "
+            "learned_examples_workspace_id_connection_id_question_key "
+            "UNIQUE NULLS NOT DISTINCT (workspace_id, connection_id, question)"
+        )
+        _set_up(admin, settings)
+        constraints = admin.execute(
+            "SELECT conname FROM pg_constraint "
+            f"WHERE conrelid = '{SCHEMA}.learned_examples'::regclass AND contype = 'u'"
+        ).fetchall()
+        index = admin.execute(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = %s AND indexname = %s",
+            (SCHEMA, "learned_examples_wording"),
+        ).fetchone()
+        admin.rollback()
+
+    assert constraints == []
+    assert index is not None
+    assert "(workspace_id, connection_id, md5(question)) NULLS NOT DISTINCT" in index[0]
+
+
 _INDEX_STATE = (
     "SELECT c.relname, i.indisvalid FROM pg_index AS i JOIN pg_class AS c ON c.oid = i.indexrelid "
     "WHERE c.relnamespace = %s::regnamespace AND c.relname = ANY(%s)"

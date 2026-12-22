@@ -476,9 +476,21 @@ TABLES = (
         words tsvector GENERATED ALWAYS AS (to_tsvector('english', question)) STORED,
         approved_by uuid REFERENCES {SCHEMA}.users (id) ON DELETE SET NULL,
         feedback_id uuid REFERENCES {SCHEMA}.feedback (id) ON DELETE SET NULL,
-        created_at timestamptz NOT NULL DEFAULT now(),
-        UNIQUE NULLS NOT DISTINCT (workspace_id, connection_id, question)
+        created_at timestamptz NOT NULL DEFAULT now()
     )
+    """,
+    # One example per wording, workspace and database. On a hash, like saved_questions: a plain
+    # index refuses a value over 2,704 bytes, and 2,000 characters can be 8,000 (audit QM-22).
+    # The DROP is the old unique constraint on the raw question. Both in this transaction, not
+    # CONCURRENTLY: approve's ON CONFLICT needs one of the two at every moment, and the table is
+    # small and written only when an admin approves an example.
+    f"""
+    ALTER TABLE {SCHEMA}.learned_examples
+        DROP CONSTRAINT IF EXISTS learned_examples_workspace_id_connection_id_question_key
+    """,
+    f"""
+    CREATE UNIQUE INDEX IF NOT EXISTS learned_examples_wording
+        ON {SCHEMA}.learned_examples (workspace_id, connection_id, md5(question)) NULLS NOT DISTINCT
     """,
     f"""
     CREATE INDEX IF NOT EXISTS learned_examples_words

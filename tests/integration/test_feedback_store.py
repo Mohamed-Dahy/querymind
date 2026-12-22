@@ -90,6 +90,28 @@ def test_an_approved_example_is_found_by_its_words_in_its_workspace_only(
     assert feedback.examples(owner.workspace_id) == []
 
 
+def test_a_long_question_in_any_script_can_become_an_example(
+    stores: tuple[ConversationStore, FeedbackStore], owner: Owner
+) -> None:
+    # Audit QM-22: 1,400 characters of Chinese are 4,200 bytes, past the 2,704 a plain unique
+    # index takes; the index is on md5(question) now.
+    conversations, feedback = stores
+    question = "各城市的销售额" * 200
+    conversation = saved_answer(conversations, owner, question)
+    good = feedback.rate(owner, conversation, 1, rating=1, comment=None, connection_id=None)
+
+    first = feedback.approve(
+        owner.workspace_id, good.id, reviewer=owner.user_id, sql=SQL, tables=[]
+    )
+    again = feedback.approve(
+        owner.workspace_id, good.id, reviewer=owner.user_id, sql=SQL, tables=["orders"]
+    )
+
+    assert first.question == question
+    assert again.id == first.id and again.tables == ["orders"]  # the same example, updated
+    assert feedback.remove_example(owner.workspace_id, first.id) is not None
+
+
 def test_a_rating_stays_in_the_workspace_of_its_conversation(
     stores: tuple[ConversationStore, FeedbackStore], owner: Owner, owner_elsewhere: Owner
 ) -> None:

@@ -222,7 +222,7 @@ class FeedbackStore:
                         (workspace_id, connection_id, question, sql, tables, approved_by,
                          feedback_id)
                     VALUES (%s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (workspace_id, connection_id, question) DO UPDATE
+                    ON CONFLICT (workspace_id, connection_id, md5(question)) DO UPDATE
                     SET sql = EXCLUDED.sql, tables = EXCLUDED.tables,
                         approved_by = EXCLUDED.approved_by, feedback_id = EXCLUDED.feedback_id,
                         created_at = now()
