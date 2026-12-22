@@ -10,6 +10,20 @@ import { useHistoryActions } from '@/canvas/useConversation'
 
 export const UNDO_MS = 5000
 
+/** Who a delete was made as: the access token then, and its workspace. */
+type MadeAs = { token?: string; workspace?: string }
+
+/**
+ * The token to send a delete with. Still in the workspace it was made in: none of its own, so the
+ * session's current one goes, which authFetch renews on a 401 (audit QM-29). The token from 5 s ago
+ * may have expired during the Undo, and a request naming its own token is replayed with that same
+ * token. Moved to another workspace since (U7.1d): the token it was made with, its workspace's.
+ */
+function tokenToSend(made: MadeAs): string | undefined {
+  const now = getSession()
+  return now && now.user.workspace.id === made.workspace ? undefined : made.token
+}
+
 export type DeleteWithUndo = {
   /** Conversations waiting out their Undo: already hidden from the list. */
   hidden: ReadonlySet<string>
@@ -25,9 +39,9 @@ export function useDeleteWithUndo(): DeleteWithUndo {
   const { dropConversation } = useHistoryActions()
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
-  // The access token each delete was made under: its workspace's (U7.1d). Sent with it, even if the
-  // session has moved to another workspace before the Undo time is up.
-  const tokens = useRef(new Map<string, string | undefined>())
+  // Who each delete was made as (tokenToSend): its workspace's token is sent with it if the session
+  // has moved to another workspace before the Undo time is up (U7.1d).
+  const madeAs = useRef(new Map<string, MadeAs>())
 
   const show = useCallback((id: string) => {
     setHidden((current) => {
@@ -40,8 +54,8 @@ export function useDeleteWithUndo(): DeleteWithUndo {
   const commit = useCallback(
     async (id: string) => {
       timers.current.delete(id)
-      const token = tokens.current.get(id)
-      tokens.current.delete(id)
+      const token = tokenToSend(madeAs.current.get(id) ?? {})
+      madeAs.current.delete(id)
       try {
         await deleteConversation(id, { token })
       } catch (error) {
@@ -62,7 +76,8 @@ export function useDeleteWithUndo(): DeleteWithUndo {
   const remove = useCallback(
     (id: string, title: string) => {
       setHidden((current) => new Set(current).add(id))
-      tokens.current.set(id, getSession()?.accessToken)
+      const session = getSession()
+      madeAs.current.set(id, { token: session?.accessToken, workspace: session?.user.workspace.id })
       timers.current.set(
         id,
         setTimeout(() => void commit(id), UNDO_MS),
@@ -74,7 +89,7 @@ export function useDeleteWithUndo(): DeleteWithUndo {
           onClick: () => {
             clearTimeout(timers.current.get(id))
             timers.current.delete(id)
-            tokens.current.delete(id)
+            madeAs.current.delete(id)
             show(id)
           },
         },
@@ -87,13 +102,13 @@ export function useDeleteWithUndo(): DeleteWithUndo {
   // switch (U7.1d), which unmounts this: the deletes go now, each with its own workspace's token.
   useEffect(() => {
     const pending = timers.current
-    const pendingTokens = tokens.current
+    const pendingMadeAs = madeAs.current
     function flush() {
       for (const [id, timer] of pending) {
         clearTimeout(timer)
         pending.delete(id)
-        const token = pendingTokens.get(id)
-        pendingTokens.delete(id)
+        const token = tokenToSend(pendingMadeAs.get(id) ?? {})
+        pendingMadeAs.delete(id)
         void deleteConversation(id, { keepalive: true, token }).catch(() => {})
       }
     }
