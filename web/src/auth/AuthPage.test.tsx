@@ -225,4 +225,36 @@ describe('logged in', () => {
     // A reload stays logged out: the fake cookie is gone too.
     expect(localStorage.getItem(MOCK_LOGGED_OUT_KEY)).toBe('1')
   })
+
+  // Audit QM-27: a logout that didn't reach the server used to look done.
+  it('says when the server could not end the session, and Try again ends it', async () => {
+    let failures = 1
+    server.use(
+      http.post(AUTH_URL.logout, () => {
+        if (failures === 0) return undefined // the normal fake logout answers
+        failures -= 1
+        return HttpResponse.error()
+      }),
+    )
+    const user = userEvent.setup()
+    const { router } = renderApp('/')
+
+    const header = screen.getByRole('banner')
+    await user.click(within(header).getByRole('button', { name: 'Account' }))
+    await user.click(within(header).getByRole('button', { name: 'Log out' }))
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'))
+    expect(getSession()).toBeNull()
+    expect(await screen.findByText(/this browser may still be logged in/)).toBeVisible()
+    expect(localStorage.getItem(MOCK_LOGGED_OUT_KEY)).toBeNull() // the fake cookie survived
+
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(await screen.findByText('Logged out.')).toBeVisible()
+    expect(localStorage.getItem(MOCK_LOGGED_OUT_KEY)).toBe('1')
+    // Gone once its exit animation is over.
+    await waitFor(() =>
+      expect(screen.queryByText(/this browser may still be logged in/)).not.toBeInTheDocument(),
+    )
+  })
 })

@@ -27,6 +27,7 @@ let session: Session | null = null
 let checked = false // has a refresh (or a login) answered since the page loaded?
 let ended = false // did a session end on its own (refresh refused), not by "Log out"?
 let refreshing: Promise<Session | null> | null = null
+let refreshesHeld = false // a logout is under way (withoutRefreshes)
 let checkingMe: Promise<void> | null = null
 const listeners = new Set<() => void>()
 
@@ -105,6 +106,7 @@ export function resetAuth() {
   checked = false
   ended = false
   refreshing = null
+  refreshesHeld = false
   checkingMe = null
   emit()
 }
@@ -137,6 +139,8 @@ export function fromTokens(tokens: TokenResponse): Session {
  * API can't be reached, nothing changes and it resolves to null.
  */
 export function refreshSession(): Promise<Session | null> {
+  // Logging out: a refresh now would log this tab back in (withoutRefreshes, audit QM-27).
+  if (refreshesHeld) return Promise.resolve(null)
   refreshing ??= (async () => {
     try {
       const response = await globalThis.fetch(
@@ -160,6 +164,23 @@ export function refreshSession(): Promise<Session | null> {
     }
   })()
   return refreshing
+}
+
+/**
+ * Runs `work` (a logout, auth.ts) with no refresh in the way (audit QM-27). New refreshes are held
+ * first, then one already under way is waited for. Its reply would otherwise land after the logout
+ * and log this tab back in, with a new refresh cookie that the logout never ended. Held refreshes
+ * resolve to null at once, as when the API can't be reached.
+ */
+export async function withoutRefreshes<T>(work: () => Promise<T>): Promise<T> {
+  // Held before the wait, so none can start in between.
+  refreshesHeld = true
+  try {
+    await refreshing
+    return await work()
+  } finally {
+    refreshesHeld = false
+  }
 }
 
 /**
