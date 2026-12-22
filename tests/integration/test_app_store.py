@@ -18,7 +18,7 @@ import setup_app_db
 from cryptography.fernet import Fernet
 from psycopg import errors
 from pydantic import SecretStr
-from setup_app_db import SCHEMA, set_up, validate_pending
+from setup_app_db import LATER_INDEXES, SCHEMA, build_indexes, set_up, validate_pending
 
 from querymind.config import Settings
 from querymind.db.connection import connect_app
@@ -304,6 +304,46 @@ def test_a_table_in_use_stops_setup_in_lock_timeout_not_later(
         reader.rollback()
 
     assert waited < 3  # gave up after 300 ms, not when the reader finished (never, here)
+
+
+_INDEX_STATE = (
+    "SELECT c.relname, i.indisvalid FROM pg_index AS i JOIN pg_class AS c ON c.oid = i.indexrelid "
+    "WHERE c.relnamespace = %s::regnamespace AND c.relname = ANY(%s)"
+)
+_LATER_NAMES = [name for name, _target in LATER_INDEXES]
+
+
+def test_the_later_indexes_are_there_and_valid(
+    settings: Settings, store: ConversationStore
+) -> None:
+    # CI ran data/setup_app_db.py before the tests: its last step builds them (audit QM-19-21).
+    with psycopg.connect(settings.admin_conninfo()) as admin:
+        found: dict[str, bool] = dict(
+            admin.execute(_INDEX_STATE, (SCHEMA, _LATER_NAMES)).fetchall()
+        )
+
+    assert found == dict.fromkeys(_LATER_NAMES, True)
+
+
+def test_a_missing_or_half_built_index_is_built_again(
+    settings: Settings, store: ConversationStore
+) -> None:
+    with psycopg.connect(settings.admin_conninfo(), autocommit=True) as admin:
+        admin.execute(f"DROP INDEX {SCHEMA}.inbox_per_watch")
+        # What a CREATE INDEX CONCURRENTLY that failed half-way leaves (superuser only).
+        admin.execute(
+            "UPDATE pg_index SET indisvalid = false WHERE indexrelid = %s::regclass",
+            (f"{SCHEMA}.audit_log_per_user",),
+        )
+        built = build_indexes(admin)
+        again = build_indexes(admin)
+        found: dict[str, bool] = dict(
+            admin.execute(_INDEX_STATE, (SCHEMA, _LATER_NAMES)).fetchall()
+        )
+
+    assert built == ["inbox_per_watch", "audit_log_per_user"]  # in LATER_INDEXES' order
+    assert again == []  # nothing left to do
+    assert found == dict.fromkeys(_LATER_NAMES, True)
 
 
 # --- Rows stay out ------------------------------------------------------------------------------

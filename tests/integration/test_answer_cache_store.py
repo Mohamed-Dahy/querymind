@@ -4,13 +4,20 @@ Needs `data/setup_app_db.py` (CI runs it). Skipped when APP_DB_USER isn't set, l
 app-storage tests. Each test uses its own schema tag, so tests never see each other's entries.
 """
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+import psycopg
 import pytest
 
-from querymind.cache.answer_cache import CacheScope, PostgresAnswerCache
+from querymind.cache.answer_cache import (
+    CANDIDATES,
+    CacheScope,
+    PostgresAnswerCache,
+    candidates_query,
+)
 from querymind.config import Settings
 from querymind.llm.embeddings import DIMENSIONS
+from querymind.semantic.index import to_vector
 
 pytestmark = pytest.mark.integration
 
@@ -78,3 +85,28 @@ def test_storing_a_question_again_replaces_it_and_a_delete_removes_it(
 
     cache.delete(hit.id)
     assert cache.lookup("How many orders?", scope=scope, embedding=None) is None
+
+
+def _plan(settings: Settings, query: str, params: dict[str, object]) -> str:
+    with psycopg.connect(settings.admin_conninfo()) as admin:
+        # Without a table scan to fall back on, the plan shows what an index can do for it.
+        admin.execute("SET LOCAL enable_seqscan = off")
+        rows = admin.execute(f"EXPLAIN {query}".encode(), params).fetchall()
+        admin.rollback()
+    return "\n".join(row[0] for row in rows)
+
+
+@pytest.mark.parametrize("connection", [None, UUID(int=7)], ids=["demo", "saved database"])
+def test_a_lookup_finds_its_database_through_the_index(
+    cache: PostgresAnswerCache, settings: Settings, connection: UUID | None
+) -> None:
+    # Audit QM-19: `connection_id IS NOT DISTINCT FROM` can't be an index condition, so every
+    # lookup read the whole cache. `IS NULL` / `=` are, on the UNIQUE constraint's index.
+    params: dict[str, object] = {"connection": connection, "tag": "t", "ttl": 30, "norm": "q"}
+    exact = _plan(settings, candidates_query(connection, similar=False), params)
+    params |= {"vector": to_vector(vector(1.0, 0.0)), "limit": CANDIDATES}
+    both = _plan(settings, candidates_query(connection, similar=True), params)
+
+    conditions = [line for line in exact.splitlines() if "Index Cond" in line]
+    assert any("connection_id" in line for line in conditions), exact
+    assert "Seq Scan" not in both, both

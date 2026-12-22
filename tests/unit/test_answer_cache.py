@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -20,9 +20,11 @@ from querymind.cache.answer_cache import (
     CacheScope,
     Candidate,
     MemoryAnswerCache,
+    candidates_query,
     literals_ok,
     normalize,
     pick,
+    same_database,
 )
 from querymind.config import Settings
 from querymind.llm.embeddings import EmbeddingProvider, MemoEmbeddings
@@ -381,3 +383,14 @@ def test_a_hit_on_tables_this_user_can_see_is_still_used(executor: StubExecutor)
         allowed_tables=frozenset({"customers", "orders"}),
     )
     assert reply.cache is not None and no_llm.calls == []
+
+
+@pytest.mark.parametrize("connection", [None, uuid4()], ids=["demo", "saved database"])
+def test_the_database_filter_is_one_an_index_can_serve(connection: UUID | None) -> None:
+    # Audit QM-19: IS NOT DISTINCT FROM made every lookup read the whole cache (the integration
+    # test EXPLAINs it). The demo database is NULL, so it gets IS NULL; a saved one gets `=`.
+    expected = "connection_id IS NULL" if connection is None else "connection_id = %(connection)s"
+    assert same_database(connection) == expected
+    for similar in (False, True):
+        query = candidates_query(connection, similar=similar)
+        assert expected in query and "DISTINCT" not in query

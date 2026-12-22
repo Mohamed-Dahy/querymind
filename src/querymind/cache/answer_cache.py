@@ -307,6 +307,44 @@ class MemoryAnswerCache:
 # --- In the app's database (querymind_app.answer_cache, data/setup_app_db.py) -----------------
 
 
+def same_database(connection_id: UUID | None) -> str:
+    """The SQL test for "kept for this database" (`%(connection)s` = `connection_id`).
+
+    NULL is the demo database. `IS NOT DISTINCT FROM` would say it in one line, but no index can
+    serve it, so every lookup read the whole cache (audit QM-19). `IS NULL` and `=` both use the
+    index the UNIQUE (connection_id, schema_tag, norm_question) constraint already has."""
+    return "connection_id IS NULL" if connection_id is None else "connection_id = %(connection)s"
+
+
+def candidates_query(connection_id: UUID | None, *, similar: bool) -> str:
+    """The lookup `PostgresAnswerCache` runs: the same question in the scope and, with an
+    embedding (`similar`), the CANDIDATES closest ones. Named parameters: connection, tag, ttl,
+    norm, and with `similar` vector and limit. The integration tests EXPLAIN it (no Seq Scan)."""
+    same_scope = f"""
+        {same_database(connection_id)}
+        AND schema_tag = %(tag)s
+        AND created_at > now() - make_interval(days => %(ttl)s)
+    """
+    exact = f"""
+        SELECT id, question, sql, tables, 1.0 AS similarity, source_cost_usd
+        FROM querymind_app.answer_cache WHERE {same_scope} AND norm_question = %(norm)s
+    """
+    if not similar:
+        return exact
+    # `<=>` is pgvector's cosine distance: 0 = the same direction, so similarity = 1 - it.
+    # pgvector lives in `public`, which the app role's search_path leaves out on purpose (only
+    # its own schema), so its type and operator are named in full.
+    closest = f"""
+        SELECT id, question, sql, tables,
+               1 - (embedding OPERATOR(public.<=>) %(vector)s::public.vector) AS similarity,
+               source_cost_usd
+        FROM querymind_app.answer_cache
+        WHERE {same_scope} AND embedding IS NOT NULL
+        ORDER BY embedding OPERATOR(public.<=>) %(vector)s::public.vector LIMIT %(limit)s
+    """
+    return f"({exact}) UNION ALL ({closest})"
+
+
 class PostgresAnswerCache:
     """The app's cache, in its own database with pgvector. A failure is logged and reads as a
     miss (or a skipped store): the cache must never cost an answer."""
@@ -391,19 +429,14 @@ class PostgresAnswerCache:
         with self._connect(self._settings) as conn:
             conn.execute(
                 "DELETE FROM querymind_app.answer_cache "
-                "WHERE connection_id IS NOT DISTINCT FROM %s AND sql = %s",
-                (connection_id, sql),
+                f"WHERE {same_database(connection_id)} AND sql = %(sql)s",
+                {"connection": connection_id, "sql": sql},
             )
 
     def _candidates(
         self, question: str, scope: CacheScope, embedding: Sequence[float] | None
     ) -> list[Candidate]:
         """The same question, and the few most similar ones, in this scope and still fresh."""
-        same_scope = """
-            connection_id IS NOT DISTINCT FROM %(connection)s
-            AND schema_tag = %(tag)s
-            AND created_at > now() - make_interval(days => %(ttl)s)
-        """
         params: dict[str, object] = {
             "connection": scope.connection_id,
             "tag": scope.schema_tag,
@@ -412,22 +445,7 @@ class PostgresAnswerCache:
             "vector": to_vector(embedding) if embedding is not None else None,
             "limit": CANDIDATES,
         }
-        exact = f"""
-            SELECT id, question, sql, tables, 1.0 AS similarity, source_cost_usd
-            FROM querymind_app.answer_cache WHERE {same_scope} AND norm_question = %(norm)s
-        """
-        # `<=>` is pgvector's cosine distance: 0 = the same direction, so similarity = 1 - it.
-        # pgvector lives in `public`, which the app role's search_path leaves out on purpose
-        # (only its own schema), so its type and operator are named in full.
-        similar = f"""
-            SELECT id, question, sql, tables,
-                   1 - (embedding OPERATOR(public.<=>) %(vector)s::public.vector) AS similarity,
-                   source_cost_usd
-            FROM querymind_app.answer_cache
-            WHERE {same_scope} AND embedding IS NOT NULL
-            ORDER BY embedding OPERATOR(public.<=>) %(vector)s::public.vector LIMIT %(limit)s
-        """
-        query = exact if embedding is None else f"({exact}) UNION ALL ({similar})"
+        query = candidates_query(scope.connection_id, similar=embedding is not None)
         with self._connect(self._settings) as conn, conn.cursor(row_factory=dict_row) as cursor:
             rows = cursor.execute(query, params).fetchall()
         return [

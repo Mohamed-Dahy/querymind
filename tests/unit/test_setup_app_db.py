@@ -14,7 +14,7 @@ import pytest
 import setup_app_db
 from psycopg import errors
 from pydantic import SecretStr
-from setup_app_db import _ACTIONS_SQL, AUDIT_ACTIONS, TABLES, actions_in
+from setup_app_db import _ACTIONS_SQL, AUDIT_ACTIONS, LATER_INDEXES, TABLES, actions_in
 
 
 def test_actions_are_read_from_the_check_as_postgres_prints_it() -> None:
@@ -33,6 +33,13 @@ def test_no_table_statement_adds_a_constraint_to_an_existing_table() -> None:
     assert not [statement for statement in TABLES if "ADD CONSTRAINT" in statement]
 
 
+def test_the_later_indexes_are_built_only_after_the_commit() -> None:
+    # In TABLES, a plain CREATE INDEX would stop writes to the table until the commit.
+    names = [name for name, _target in LATER_INDEXES]
+    assert len(set(names)) == len(names)
+    assert not [name for name in names for statement in TABLES if name in statement]
+
+
 class Steps:
     """What main() did, in order."""
 
@@ -48,6 +55,10 @@ class Steps:
     def validate_pending(self, conn: Any) -> list[str]:
         self.done.append("validate")
         return ["audit_log_action_check"]
+
+    def build_indexes(self, conn: Any) -> list[str]:
+        self.done.append("indexes")
+        return ["inbox_per_watch"]
 
 
 @pytest.fixture
@@ -67,15 +78,17 @@ def run_main(monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(psycopg, "connect", lambda _conninfo: conn)
         monkeypatch.setattr(setup_app_db, "set_up", steps.set_up)
         monkeypatch.setattr(setup_app_db, "validate_pending", steps.validate_pending)
+        monkeypatch.setattr(setup_app_db, "build_indexes", steps.build_indexes)
         return setup_app_db.main(), steps.done
 
     return run
 
 
-def test_the_full_table_check_runs_after_the_commit(run_main: Any) -> None:
+def test_the_slow_steps_run_after_the_commit(run_main: Any) -> None:
     code, done = run_main(Steps())
-    # Validating inside set_up's transaction would scan under the ALTER's lock after all.
-    assert (code, done) == (0, ["set_up", "commit", "validate"])
+    # Validating inside set_up's transaction would scan under the ALTER's lock after all; a
+    # concurrent index build can't run in a transaction at all.
+    assert (code, done) == (0, ["set_up", "commit", "validate", "commit", "indexes"])
 
 
 def test_a_busy_table_stops_setup_with_a_clear_message(
@@ -84,4 +97,4 @@ def test_a_busy_table_stops_setup_with_a_clear_message(
     with caplog.at_level(logging.ERROR, logger="setup_app_db"):
         code, done = run_main(Steps(fail_with=errors.LockNotAvailable("lock timeout")))
     assert (code, done) == (1, [])
-    assert "stayed in use for over 2s" in caplog.text and "Run it again" in caplog.text
+    assert "stayed in use for too long" in caplog.text and "Run it again" in caplog.text

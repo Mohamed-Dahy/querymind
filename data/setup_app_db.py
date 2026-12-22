@@ -77,6 +77,24 @@ APP_STATEMENT_TIMEOUT = "5s"  # these are small queries: anything slower is a bu
 # busy table fails the setup in 2 s instead of failing the app's requests.
 LOCK_TIMEOUT = "2s"
 
+# Indexes added after their tables went live (audit QM-19 to QM-21): (name, table and columns).
+# Built by build_indexes after the commit, CONCURRENTLY: a plain CREATE INDEX stops every write to
+# its table until the end of the transaction, and audit_log is written on every question. So never
+# in TABLES.
+LATER_INDEXES: tuple[tuple[str, str], ...] = (
+    ("answer_cache_by_age", "answer_cache (created_at)"),  # QM-19: the expiry DELETE on each store
+    ("refresh_tokens_per_user", "refresh_tokens (user_id, expires_at)"),  # QM-20: login's cleanup
+    # QM-21: deleting a watch, a saved database or a user looks for its rows in these.
+    ("inbox_per_watch", "inbox (watch_id)"),
+    ("watches_per_connection", "watches (connection_id)"),
+    ("conversations_per_connection", "conversations (connection_id)"),
+    ("audit_log_per_user", "audit_log (user_id)"),
+    ("feedback_per_user", "feedback (user_id)"),
+)
+# A concurrent build waits for the transactions already using its table, but its lock never makes
+# the app wait. So a longer limit: only one that never ends (left open by mistake) stops it.
+BUILD_LOCK_TIMEOUT = "60s"
+
 # IF NOT EXISTS: running this again leaves saved conversations as they are.
 TABLES = (
     f"""
@@ -588,6 +606,34 @@ def validate_pending(conn: psycopg.Connection) -> list[str]:
     return [name for _table, name in pending]
 
 
+def build_indexes(conn: psycopg.Connection) -> list[str]:
+    """Build each missing LATER_INDEXES index CONCURRENTLY. Returns the names built.
+
+    The app reads and writes the table all the while (the build's lock, SHARE UPDATE EXCLUSIVE,
+    doesn't stop them). CONCURRENTLY can't run in a transaction, so this switches `conn`, which
+    must have none open, to autocommit. A build that fails half-way leaves the index INVALID:
+    never used, still kept up to date, and skipped by IF NOT EXISTS forever. So an invalid one is
+    dropped and built again.
+    """
+    conn.autocommit = True
+    conn.execute(sql.SQL("SET lock_timeout = {}").format(sql.Literal(BUILD_LOCK_TIMEOUT)))
+    built: list[str] = []
+    for name, target in LATER_INDEXES:
+        row = conn.execute(
+            "SELECT i.indisvalid FROM pg_index AS i JOIN pg_class AS c ON c.oid = i.indexrelid "
+            "WHERE c.relnamespace = %s::regnamespace AND c.relname = %s",
+            (SCHEMA, name),
+        ).fetchone()
+        if row is not None and row[0]:
+            continue
+        if row is not None:  # left INVALID by a build that failed
+            conn.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {SCHEMA}.{name}".encode())
+        create = f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {SCHEMA}.{target}"
+        conn.execute(create.encode())
+        built.append(name)
+    return built
+
+
 def give_unowned_rows_to(conn: psycopg.Connection, email: str) -> int:
     """Give conversations and saved questions saved before 5.1 (no owner) to the account with
     `email`, in its first workspace. Returns how many rows changed.
@@ -644,14 +690,17 @@ def main() -> int:
             if args.owner:
                 changed = give_unowned_rows_to(conn, args.owner)
                 logger.info("Gave %d unowned rows to %s.", changed, args.owner)
-            conn.commit()  # saved; the slow part comes next, in its own transaction
+            conn.commit()  # saved; the slow parts come next, none of them blocks the app
             for name in validate_pending(conn):
                 logger.info("Checked the existing rows against %s.", name)
+            conn.commit()
+            for name in build_indexes(conn):
+                logger.info("Built the index %s.", name)
     except errors.LockNotAvailable:
         logger.error(
-            "A table stayed in use for over %s, so setup stopped instead of making the app wait. "
-            "Run it again, in a quieter moment: it only adds what is still missing.",
-            LOCK_TIMEOUT,
+            "A table stayed in use for too long (lock_timeout), so setup stopped instead of "
+            "making the app wait. Run it again, in a quieter moment: it only adds what is still "
+            "missing."
         )
         return 1
     except (ConfigError, psycopg.Error) as exc:
