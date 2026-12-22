@@ -5,7 +5,11 @@ APP_DB_PASSWORD in .env):
     uv run python data/setup_app_db.py
 
 Safe to re-run: no table or row is dropped, and the role's password and privileges are reset every
-time. Since 5.1 it also holds the accounts (users, workspaces, memberships, refresh tokens), and
+time. Also on a live database (audit QM-23): it waits at most LOCK_TIMEOUT for a table the app is
+using, then stops instead of making the app's requests wait behind it, and a re-run that changes
+nothing scans no table.
+
+Since 5.1 it also holds the accounts (users, workspaces, memberships, refresh tokens), and
 conversations belong to a user. Since 5.7 it holds users' encrypted secrets, since 5.8 each
 workspace's LLM choice, since 5.9 its own databases, since 5.10 their data dictionaries and
 schema indexes, since 5.2 which tables each role may use, since 5.3 the rows each member sees.
@@ -20,10 +24,11 @@ the tables, so the app's role can change rows but can't drop or alter anything.
 
 import argparse
 import logging
+import re
 import sys
 
 import psycopg
-from psycopg import sql
+from psycopg import errors, sql
 
 from querymind.config import ConfigError, get_settings
 
@@ -67,6 +72,10 @@ AUDIT_ACTIONS = (
 )
 _ACTIONS_SQL = ", ".join(f"'{action}'" for action in AUDIT_ACTIONS)
 APP_STATEMENT_TIMEOUT = "5s"  # these are small queries: anything slower is a bug
+# How long setup waits for a table the app is using (audit QM-23). While an ALTER TABLE waits, the
+# app's requests on that table queue behind it, so this stays well under APP_STATEMENT_TIMEOUT: a
+# busy table fails the setup in 2 s instead of failing the app's requests.
+LOCK_TIMEOUT = "2s"
 
 # IF NOT EXISTS: running this again leaves saved conversations as they are.
 TABLES = (
@@ -187,13 +196,7 @@ TABLES = (
         detail text
     )
     """,
-    # A database set up before 5.8 has the old list: replace the check (same name as Postgres
-    # gives the inline one above).
-    f"""
-    ALTER TABLE {SCHEMA}.audit_log
-        DROP CONSTRAINT IF EXISTS audit_log_action_check,
-        ADD CONSTRAINT audit_log_action_check CHECK (action IN ({_ACTIONS_SQL}))
-    """,
+    # A database set up with an older action list gets the new one from _update_action_check.
     f"""
     CREATE INDEX IF NOT EXISTS audit_log_per_workspace
         ON {SCHEMA}.audit_log (workspace_id, id DESC)
@@ -494,9 +497,13 @@ def set_up(conn: psycopg.Connection, *, db_name: str, user: str, password: str) 
     verb = sql.SQL("ALTER" if exists else "CREATE")
     conn.execute(sql.SQL("{} ROLE {} WITH {}").format(verb, role, attributes))
 
+    # Every lock taken from here on is held until the commit, and an ALTER TABLE takes the one
+    # that stops even reads: wait for it at most LOCK_TIMEOUT (audit QM-23).
+    conn.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(LOCK_TIMEOUT)))
     conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(schema))
     for table in TABLES:
         conn.execute(table.encode())
+    _update_action_check(conn)
 
     tables = sql.SQL("ALL TABLES IN SCHEMA {}").format(schema)
     statements: list[sql.Composed] = [
@@ -523,6 +530,62 @@ def set_up(conn: psycopg.Connection, *, db_name: str, user: str, password: str) 
     ]
     for statement in statements:
         conn.execute(statement)
+
+
+def actions_in(definition: str) -> set[str]:
+    """The quoted values in a CHECK as Postgres prints it (`pg_get_constraintdef`):
+    `CHECK ((action = ANY (ARRAY['ask'::text, 'rerun'::text])))` → {"ask", "rerun"}."""
+    return {value.replace("''", "'") for value in re.findall(r"'((?:[^']|'')*)'", definition)}
+
+
+def _update_action_check(conn: psycopg.Connection) -> None:
+    """Give audit_log the current action list, only if it has another one (audit QM-23).
+
+    Adding a CHECK reads every audit line under a lock that stops even reads, held until the
+    commit. So an unchanged list is left alone, and a new one is added NOT VALID (it checks new
+    lines only); `validate_pending` checks the old ones after the commit, under a lock that
+    lets the app go on reading and writing."""
+    row = conn.execute(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+        "WHERE conrelid = %s::regclass AND conname = 'audit_log_action_check'",
+        (f"{SCHEMA}.audit_log",),
+    ).fetchone()
+    if row is not None and actions_in(row[0]) == set(AUDIT_ACTIONS):
+        return
+    conn.execute(
+        f"""
+        ALTER TABLE {SCHEMA}.audit_log
+            DROP CONSTRAINT IF EXISTS audit_log_action_check,
+            ADD CONSTRAINT audit_log_action_check CHECK (action IN ({_ACTIONS_SQL})) NOT VALID
+        """.encode()
+    )
+
+
+def validate_pending(conn: psycopg.Connection) -> list[str]:
+    """Check the existing rows against every NOT VALID constraint in the schema, in the
+    caller's transaction (a new one, after set_up's commit). Returns their names.
+
+    VALIDATE CONSTRAINT reads the whole table, but its lock (SHARE UPDATE EXCLUSIVE) only stops
+    other schema changes and VACUUM, not the app's reads and writes. A constraint left NOT
+    VALID (this step failed, or never ran) still checks every new row; the next run retries.
+
+    Raises:
+        psycopg.errors.CheckViolation: an old row breaks it (the list dropped an action in use).
+    """
+    conn.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(LOCK_TIMEOUT)))
+    pending = conn.execute(
+        "SELECT t.relname, c.conname FROM pg_constraint AS c "
+        "JOIN pg_class AS t ON t.oid = c.conrelid "
+        "WHERE c.connamespace = %s::regnamespace AND NOT c.convalidated ORDER BY 1, 2",
+        (SCHEMA,),
+    ).fetchall()
+    for table, name in pending:
+        conn.execute(
+            sql.SQL("ALTER TABLE {} VALIDATE CONSTRAINT {}").format(
+                sql.Identifier(SCHEMA, table), sql.Identifier(name)
+            )
+        )
+    return [name for _table, name in pending]
 
 
 def give_unowned_rows_to(conn: psycopg.Connection, email: str) -> int:
@@ -581,6 +644,16 @@ def main() -> int:
             if args.owner:
                 changed = give_unowned_rows_to(conn, args.owner)
                 logger.info("Gave %d unowned rows to %s.", changed, args.owner)
+            conn.commit()  # saved; the slow part comes next, in its own transaction
+            for name in validate_pending(conn):
+                logger.info("Checked the existing rows against %s.", name)
+    except errors.LockNotAvailable:
+        logger.error(
+            "A table stayed in use for over %s, so setup stopped instead of making the app wait. "
+            "Run it again, in a quieter moment: it only adds what is still missing.",
+            LOCK_TIMEOUT,
+        )
+        return 1
     except (ConfigError, psycopg.Error) as exc:
         logger.error("Setting up the app's storage failed: %s", exc)
         return 1

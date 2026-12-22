@@ -5,6 +5,7 @@ Skipped without them, because history is optional. CI sets them, so CI always ru
 """
 
 import random
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -13,10 +14,11 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+import setup_app_db
 from cryptography.fernet import Fernet
 from psycopg import errors
 from pydantic import SecretStr
-from setup_app_db import SCHEMA, set_up
+from setup_app_db import SCHEMA, set_up, validate_pending
 
 from querymind.config import Settings
 from querymind.db.connection import connect_app
@@ -231,6 +233,77 @@ def test_setup_moves_an_older_database_to_the_per_workspace_indexes(settings: Se
         "(user_id, workspace_id, pinned DESC, updated_at DESC)"
         in (indexes["conversations_per_owner"])
     )
+
+
+# --- Setup on a live database (audit QM-23) -----------------------------------------------------
+
+
+def _set_up(admin: psycopg.Connection, settings: Settings) -> None:
+    if settings.app_db_user is None or settings.app_db_password is None:
+        pytest.skip("APP_DB_USER isn't set: no app storage (see .env.example)")
+    set_up(
+        admin,
+        db_name=settings.postgres_db,
+        user=settings.app_db_user,
+        password=settings.app_db_password.get_secret_value(),
+    )
+
+
+_ACTION_CHECK = (
+    "SELECT oid, convalidated FROM pg_constraint "
+    f"WHERE conrelid = '{SCHEMA}.audit_log'::regclass AND conname = 'audit_log_action_check'"
+)
+
+
+def test_a_rerun_with_the_same_actions_leaves_the_audit_check_alone(settings: Settings) -> None:
+    # Re-adding it would read every audit line under a lock that stops the app's reads.
+    with psycopg.connect(settings.admin_conninfo()) as admin:
+        before = admin.execute(_ACTION_CHECK).fetchone()
+        _set_up(admin, settings)
+        after = admin.execute(_ACTION_CHECK).fetchone()
+        admin.rollback()
+
+    assert before is not None and before[1] is True
+    assert after == before  # the same constraint (same oid), still validated
+
+
+def test_a_new_action_list_is_added_not_valid_then_checked_after(settings: Settings) -> None:
+    with psycopg.connect(settings.admin_conninfo()) as admin:
+        # An older database: a shorter list (NOT VALID here only so existing lines don't fail).
+        admin.execute(
+            f"ALTER TABLE {SCHEMA}.audit_log DROP CONSTRAINT audit_log_action_check, "
+            "ADD CONSTRAINT audit_log_action_check CHECK (action IN ('ask', 'login')) NOT VALID"
+        )
+        _set_up(admin, settings)
+        replaced = admin.execute(_ACTION_CHECK).fetchone()
+        validated = validate_pending(admin)
+        checked = admin.execute(_ACTION_CHECK).fetchone()
+        admin.rollback()
+
+    assert replaced is not None and replaced[1] is False  # new lines checked, old ones not yet
+    assert validated == ["audit_log_action_check"]
+    assert checked is not None and checked[1] is True
+
+
+def test_a_table_in_use_stops_setup_in_lock_timeout_not_later(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(setup_app_db, "LOCK_TIMEOUT", "300ms")
+    with (
+        psycopg.connect(settings.admin_conninfo()) as reader,
+        psycopg.connect(settings.admin_conninfo()) as admin,
+    ):
+        # A request still reading memberships (its transaction is open): setup's ALTER TABLE
+        # needs the lock that excludes readers, so it must wait for this one.
+        reader.execute(f"SELECT count(*) FROM {SCHEMA}.memberships").fetchone()
+        started = time.monotonic()
+        with pytest.raises(errors.LockNotAvailable):
+            _set_up(admin, settings)
+        waited = time.monotonic() - started
+        admin.rollback()
+        reader.rollback()
+
+    assert waited < 3  # gave up after 300 ms, not when the reader finished (never, here)
 
 
 # --- Rows stay out ------------------------------------------------------------------------------
