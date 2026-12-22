@@ -12,6 +12,7 @@ import {
   safeNext,
   setSession,
   takeSessionEnded,
+  updateUser,
   type TokenResponse,
   type WorkspaceChange,
 } from './session'
@@ -282,6 +283,50 @@ describe('another workspace (U7.1d)', () => {
     await Promise.all([checkMe(), checkMe(), checkMe()])
 
     expect(seen).toHaveLength(1)
+  })
+
+  // Audit QM-26: the late reply described the old workspace, and put its user back on the new
+  // session (which then "moved" back to the old workspace, with the new one's token).
+  it('a /me reply that arrives after a workspace switch is ignored', async () => {
+    let reply = () => {}
+    const replied = new Promise<void>((resolve) => {
+      reply = resolve
+    })
+    const seen: (string | null)[] = []
+    server.use(
+      http.get(AUTH_URL.me, async ({ request }) => {
+        seen.push(request.headers.get('Authorization'))
+        await replied
+        return HttpResponse.json({ ...mockUser, role: 'viewer' })
+      }),
+    )
+    const changes: WorkspaceChange[] = []
+    const stop = onWorkspaceChange((change) => changes.push(change))
+
+    const checking = checkMe() // sent now, with the first workspace's token
+    const other = { accessToken: 'other-token', user: { ...mockUser, workspace: ELSEWHERE } }
+    setSession(other, { chosen: true })
+    reply()
+    await checking
+    stop()
+
+    expect(seen).toEqual(['Bearer mock-access-token'])
+    expect(getSession()).toEqual(other)
+    expect(changes).toHaveLength(1) // the switch; never back
+  })
+})
+
+describe('updateUser', () => {
+  it('takes the user the API gave for the current token', () => {
+    updateUser({ ...mockUser, role: 'viewer' }, mockSession.accessToken)
+
+    expect(getSession()?.user.role).toBe('viewer')
+  })
+
+  it('ignores one given for a token the session no longer has', () => {
+    updateUser({ ...mockUser, role: 'viewer' }, 'an-older-token')
+
+    expect(getSession()).toEqual(mockSession)
   })
 })
 

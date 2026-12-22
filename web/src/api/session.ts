@@ -82,9 +82,15 @@ export function onWorkspaceChange(listener: (change: WorkspaceChange) => void): 
   }
 }
 
-/** Who is logged in, as the API says now (/auth/me): same token, maybe a new role or name. */
-export function updateUser(user: Me) {
-  if (!session || JSON.stringify(session.user) === JSON.stringify(user)) return
+/**
+ * Who is logged in, as the API said for the access token `sentWith`: same token, maybe a new role or
+ * name. Ignored when the session has another token by now (audit QM-26): a workspace switch or a
+ * refresh happened while the reply was on its way. That reply is about the old token (a late /me
+ * would have put the old workspace's user back), and the switch or refresh brought its own user.
+ */
+export function updateUser(user: Me, sentWith: string) {
+  if (!session || session.accessToken !== sentWith) return
+  if (JSON.stringify(session.user) === JSON.stringify(user)) return
   setSession({ ...session, user })
 }
 
@@ -212,10 +218,12 @@ export function checkMe(): Promise<void> {
   checkingMe ??= (async () => {
     try {
       if (!session) return
+      // The token it is asked with: the reply only describes that one (updateUser).
+      const sentWith = session.accessToken
       const response = await authFetch(
         new Request(`${window.location.origin}${AUTH_PREFIX}me`, { method: 'GET' }),
       )
-      if (response.ok) updateUser((await response.json()) as Me)
+      if (response.ok) updateUser((await response.json()) as Me, sentWith)
     } catch {
       // Unreachable: keep what we have.
     } finally {

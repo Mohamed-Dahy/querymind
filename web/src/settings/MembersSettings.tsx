@@ -151,8 +151,9 @@ function MemberRow({
       )
       if (you && session) {
         // No longer an admin: this page and the admin tabs close. The API already reads the new
-        // role; the session follows it now instead of at the next check.
-        updateUser({ ...session.user, role: changed.role })
+        // role; the session follows it now instead of at the next check. With the token this page
+        // was drawn with: after a switch meanwhile, the change belongs to the old workspace.
+        updateUser({ ...session.user, role: changed.role }, session.accessToken)
         toast.success(`You are ${ROLE_LABEL[changed.role].toLowerCase()} in this workspace now.`)
         void navigate('/settings/key')
         return
