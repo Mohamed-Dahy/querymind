@@ -294,6 +294,28 @@ def test_refresh_gives_a_new_token_and_a_new_cookie() -> None:
         assert again.status_code == 401 and again.json()["error"] == "not_authenticated"
 
 
+def test_no_reply_with_a_token_may_be_cached() -> None:
+    # Audit QM-18 (RFC 6749 §5.1): a cached token reply on a shared computer is a login.
+    accounts = FakeAccounts()
+    with client(accounts) as api:
+        signup = api.post("/auth/signup", json={"email": "ana@example.com", "password": PASSWORD})
+        bobs = joined(accounts, "ana@example.com")
+        login = api.post("/auth/login", json={"email": "ana@example.com", "password": PASSWORD})
+        refresh = api.post("/auth/refresh")
+        headers = {"Authorization": f"Bearer {refresh.json()['access_token']}"}
+        switch = api.post(
+            "/auth/switch", json={"workspace_id": str(bobs.workspace_id)}, headers=headers
+        )
+
+    replies = {"signup": signup, "login": login, "refresh": refresh, "switch": switch}
+    assert {name: r.status_code for name, r in replies.items()} == {
+        "signup": 201, "login": 200, "refresh": 200, "switch": 200
+    }  # fmt: skip
+    assert {name: r.headers.get("cache-control") for name, r in replies.items()} == dict.fromkeys(
+        replies, "no-store"
+    )
+
+
 def test_refresh_without_a_cookie_is_a_401() -> None:
     with client(FakeAccounts()) as api:
         response = api.post("/auth/refresh")

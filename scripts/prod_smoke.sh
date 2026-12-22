@@ -34,6 +34,12 @@ expect_header() {  # <path> <header> <substring> <why>
 # 1. The API, through nginx's /api/ prefix.
 expect_status /api/health 200 "the API answers through nginx"
 if curl -s "$BASE/api/health" | grep -q '"status":"ok"'; then pass "/api/health body"; else fail "/api/health body"; fi
+# An unknown API route: the API's own error shape (audit QM-18), not FastAPI's {"detail": ...}.
+if curl -s "$BASE/api/no-such-route" | grep -q '"error":"not_found"'; then
+  pass "/api/no-such-route → our error shape"
+else
+  fail "/api/no-such-route body: $(curl -s "$BASE/api/no-such-route")"
+fi
 
 # 2. The app: page routes fall back to index.html, files that don't exist are 404s.
 expect_status / 200 "the app"
@@ -77,6 +83,12 @@ if [[ "$cookie" == *"Path=/api/auth"* && "$cookie" == *"HttpOnly"* ]]; then
   pass "refresh cookie: Path=/api/auth, HttpOnly"
 else
   fail "refresh cookie: '$cookie'"
+fi
+# A reply with a token is never cached (audit QM-18).
+if echo "$signup" | grep -i '^cache-control:' | grep -q 'no-store'; then
+  pass "sign-up reply: Cache-Control no-store"
+else
+  fail "sign-up reply has no 'Cache-Control: no-store'"
 fi
 
 echo

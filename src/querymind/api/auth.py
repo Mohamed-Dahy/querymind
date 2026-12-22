@@ -138,6 +138,9 @@ def _logged_in(
         httponly=True,  # JavaScript can't read it
         samesite="strict",  # never sent by a request another site starts
     )
+    # A reply with a token must never be kept by a browser or proxy cache (RFC 6749 §5.1;
+    # audit QM-18): a shared computer's cache would hand it to the next person.
+    response.headers["Cache-Control"] = "no-store"
     access, seconds = tokens.issue_access(account.auth_user())
     return TokenResponse(access_token=access, expires_in=seconds, user=_me(account))
 

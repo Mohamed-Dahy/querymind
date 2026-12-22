@@ -13,18 +13,22 @@ that every request shares.
 Every error becomes the same small JSON shape, `{"error": code, "message": text}`, with a
 fitting HTTP status. Stack traces and raw driver or LLM-vendor messages never reach the
 client (§9). A rate limit also says how long to wait, when the provider told us: the field
-`retry_after_seconds` and the standard `Retry-After` header.
+`retry_after_seconds` and the standard `Retry-After` header. Starlette's own errors (no route at
+this path, a method a route doesn't take) use the same shape too (audit QM-18).
 """
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import partial
+from http import HTTPStatus
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from querymind import __version__
 from querymind.agent.pipeline import Pipeline
@@ -302,6 +306,7 @@ def create_app(
     for error_type in ERROR_MAP:
         app.add_exception_handler(error_type, _handle_known_error)
     app.add_exception_handler(RequestValidationError, _handle_invalid_request)
+    app.add_exception_handler(StarletteHTTPException, _handle_http_error)  # also FastAPI's
     app.add_exception_handler(Exception, _handle_unexpected_error)
     return app
 
@@ -340,6 +345,32 @@ async def _handle_invalid_request(request: Request, exc: Exception) -> JSONRespo
     field = ".".join(str(part) for part in first.get("loc", ())[1:]) or "body"
     message = f"{field}: {first.get('msg', 'invalid request')}"
     return _error(422, ErrorResponse(error="invalid_request", message=message))
+
+
+# The two Starlette raises for a request no route takes; any other status gets its standard name.
+_HTTP_MESSAGES = {
+    404: "There is no such API route.",
+    405: "This route doesn't take that method.",
+}
+
+
+async def _handle_http_error(request: Request, exc: Exception) -> JSONResponse:
+    """Starlette's own errors in our shape, not FastAPI's `{"detail": …}` (audit QM-18).
+
+    The code is the status's standard name (`not_found`, `method_not_allowed`), so the web app
+    and scripts read one shape everywhere. `exc.detail` is never sent: whatever a library put
+    there stays on the server. The exception's headers are kept (a 405's `Allow`)."""
+    status = exc.status_code if isinstance(exc, StarletteHTTPException) else 500
+    try:
+        phrase = HTTPStatus(status).phrase
+    except ValueError:  # a status with no standard name
+        phrase = "HTTP error"
+    code = re.sub(r"[^a-z0-9]+", "_", phrase.lower()).strip("_")
+    message = _HTTP_MESSAGES.get(status, f"{phrase}.")
+    response = _error(status, ErrorResponse(error=code, message=message))
+    if isinstance(exc, StarletteHTTPException) and exc.headers:
+        response.headers.update(exc.headers)
+    return response
 
 
 async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
