@@ -19,8 +19,9 @@ Two ways to match, best first:
 Scope: one cache per database. The demo's is shared by everyone (public sample data); an own
 database's is its connection's, so its workspace's alone (a saved connection belongs to one).
 `schema_tag` ties entries to the schema and definitions the SQL was written for: a changed schema
-starts a fresh cache. Entries expire after `CACHE_TTL_DAYS`. Only result-free facts are kept: the
-question, its SQL, its tables, what it cost; never rows.
+starts a fresh cache. Entries expire after `CACHE_TTL_DAYS`, and a scope keeps at most
+`CACHE_MAX_ENTRIES` (the least recently used go first, audit QM-19). Only result-free facts are
+kept: the question, its SQL, its tables, what it cost; never rows.
 """
 
 import logging
@@ -28,7 +29,7 @@ import math
 import re
 import threading
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -219,6 +220,7 @@ class _Entry:
     embedding: tuple[float, ...] | None
     cost_usd: float | None
     created_at: datetime
+    last_used: datetime  # stored, or last reused: what the cap keeps (newest first)
 
 
 class MemoryAnswerCache:
@@ -230,11 +232,13 @@ class MemoryAnswerCache:
         similarity: float = 0.95,
         max_rows: int = 1000,
         ttl: timedelta = timedelta(days=30),
+        max_entries: int = 2000,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._similarity = similarity
         self._max_rows = max_rows
         self._ttl = ttl
+        self._max_entries = max_entries
         self._now = now
         self._lock = threading.Lock()
         self.entries: list[_Entry] = []
@@ -260,7 +264,14 @@ class MemoryAnswerCache:
             )
             for e in live
         ]
-        return pick(question, candidates, similarity=self._similarity, max_rows=self._max_rows)
+        hit = pick(question, candidates, similarity=self._similarity, max_rows=self._max_rows)
+        if hit is not None:
+            used = self._now()
+            with self._lock:
+                self.entries = [
+                    replace(e, last_used=used) if e.id == hit.id else e for e in self.entries
+                ]
+        return hit
 
     def store(
         self,
@@ -281,6 +292,7 @@ class MemoryAnswerCache:
             embedding=tuple(embedding) if embedding is not None else None,
             cost_usd=cost_usd,
             created_at=self._now(),
+            last_used=self._now(),
         )
         wanted = normalize(question)
         with self._lock:
@@ -290,6 +302,14 @@ class MemoryAnswerCache:
                 if not (e.scope == scope and normalize(e.question) == wanted)
             ]
             self.entries.append(entry)
+            # The same cap as the app's cache: past it, the least recently used of the scope go.
+            in_scope = sorted(
+                (e for e in self.entries if e.scope == scope),
+                key=lambda e: e.last_used,
+                reverse=True,
+            )
+            dropped = {e.id for e in in_scope[self._max_entries :]}
+            self.entries = [e for e in self.entries if e.id not in dropped]
 
     def delete(self, entry_id: UUID) -> None:
         with self._lock:
@@ -359,6 +379,7 @@ class PostgresAnswerCache:
         self._connect = connect
         self._similarity = settings.cache_similarity
         self._ttl_days = settings.cache_ttl_days
+        self._max_entries = settings.cache_max_entries
         self._max_rows = settings.max_rows
 
     def lookup(
@@ -414,6 +435,24 @@ class PostgresAnswerCache:
                     "DELETE FROM querymind_app.answer_cache "
                     "WHERE created_at < now() - make_interval(days => %s)",
                     (self._ttl_days,),
+                )
+                # At most CACHE_MAX_ENTRIES per scope (audit QM-19): a similar-question lookup
+                # reads every entry of its scope (no approximate index, on purpose), so this is
+                # what bounds its work. The least recently used go first: stored or reused.
+                conn.execute(
+                    f"""
+                    DELETE FROM querymind_app.answer_cache WHERE id IN (
+                        SELECT id FROM querymind_app.answer_cache
+                        WHERE {same_database(scope.connection_id)} AND schema_tag = %(tag)s
+                        ORDER BY greatest(created_at, last_hit_at) DESC, id
+                        OFFSET %(keep)s
+                    )
+                    """,
+                    {
+                        "connection": scope.connection_id,
+                        "tag": scope.schema_tag,
+                        "keep": self._max_entries,
+                    },
                 )
         except (psycopg.Error, DatabaseUnavailableError):
             logger.warning("answer cache store failed", exc_info=True)

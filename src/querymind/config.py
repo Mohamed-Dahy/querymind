@@ -190,6 +190,9 @@ class Settings(BaseSettings):
     # literal guard still checks names and numbers. Tuned with `evals.cache`.
     cache_similarity: float = Field(default=0.95, gt=0, le=1)
     cache_ttl_days: int = Field(default=30, ge=1, le=365)
+    # Per database and schema (audit QM-19): a lookup compares the question with every entry of its
+    # scope, so this bounds its work; the least recently used are dropped first.
+    cache_max_entries: int = Field(default=2000, ge=1, le=100_000)
 
     # --- Semantic layer (3.1, 3.2) ---
     # Business definitions shown to the LLM (metrics, synonyms, joins), one file per part of the

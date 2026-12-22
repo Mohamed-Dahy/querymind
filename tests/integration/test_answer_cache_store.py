@@ -87,6 +87,29 @@ def test_storing_a_question_again_replaces_it_and_a_delete_removes_it(
     assert cache.lookup("How many orders?", scope=scope, embedding=None) is None
 
 
+def test_a_scope_keeps_the_most_recently_used_entries_up_to_the_cap(
+    settings: Settings, scope: CacheScope
+) -> None:
+    # Audit QM-19: at most CACHE_MAX_ENTRIES per scope; a reused entry counts as recent.
+    if not settings.history_enabled:
+        pytest.skip("APP_DB_USER isn't set: no app storage (see .env.example)")
+    cache = PostgresAnswerCache(settings.model_copy(update={"cache_max_entries": 2}))
+    for question in ("How many orders?", "How many customers?"):
+        cache.store(question, sql=GERMANY, tables=[], scope=scope, embedding=None, cost_usd=None)
+    assert cache.lookup("How many orders?", scope=scope, embedding=None) is not None  # reused
+    cache.store("How many products?", sql=GERMANY, tables=[], scope=scope, embedding=None,
+                cost_usd=None)  # fmt: skip
+
+    kept = [
+        q
+        for q in ("How many orders?", "How many customers?", "How many products?")
+        if cache.lookup(q, scope=scope, embedding=None) is not None
+    ]
+    assert kept == ["How many orders?", "How many products?"]
+    other = CacheScope(connection_id=None, schema_tag=f"{scope.schema_tag}-other")
+    assert cache.lookup("How many products?", scope=other, embedding=None) is None
+
+
 def _plan(settings: Settings, query: str, params: dict[str, object]) -> str:
     with psycopg.connect(settings.admin_conninfo()) as admin:
         # Without a table scan to fall back on, the plan shows what an index can do for it.

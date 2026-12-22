@@ -2,6 +2,7 @@
 cached answer's SQL with no LLM call. In memory: no database, no LLM, no embeddings service."""
 
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -139,6 +140,57 @@ def test_a_question_asked_again_replaces_its_entry() -> None:
     assert len(cache.entries) == 1
     hit = cache.lookup("How many orders?", scope=DEMO, embedding=None)
     assert hit is not None and hit.sql == "SELECT 2"
+
+
+def _ticking_cache(max_entries: int) -> tuple[MemoryAnswerCache, Callable[[], None]]:
+    """A cache whose clock moves one minute each time `tick` is called."""
+    clock = {"now": datetime(2026, 12, 1, tzinfo=UTC)}
+
+    def tick() -> None:
+        clock["now"] += timedelta(minutes=1)
+
+    return MemoryAnswerCache(max_entries=max_entries, now=lambda: clock["now"]), tick
+
+
+def _store(cache: MemoryAnswerCache, question: str, scope: CacheScope = DEMO) -> None:
+    cache.store(question, sql="SELECT 1", tables=[], scope=scope, embedding=None, cost_usd=None)
+
+
+def test_a_scope_keeps_at_most_max_entries_the_newest() -> None:
+    # Audit QM-19: a lookup compares the question with every entry of its scope.
+    cache, tick = _ticking_cache(max_entries=2)
+    for question in ("How many orders?", "How many customers?", "How many products?"):
+        _store(cache, question)
+        tick()
+    kept = sorted(e.question for e in cache.entries)
+    assert kept == ["How many customers?", "How many products?"]  # the oldest went
+
+
+def test_an_entry_reused_since_outlasts_a_newer_one_nobody_asked_again() -> None:
+    cache, tick = _ticking_cache(max_entries=2)
+    _store(cache, "How many orders?")
+    tick()
+    _store(cache, "How many customers?")
+    tick()
+    assert cache.lookup("How many orders?", scope=DEMO, embedding=None) is not None  # reused
+    tick()
+    _store(cache, "How many products?")
+
+    assert sorted(e.question for e in cache.entries) == ["How many orders?", "How many products?"]
+
+
+def test_the_cap_is_per_scope() -> None:
+    cache, tick = _ticking_cache(max_entries=1)
+    own = CacheScope(connection_id=uuid4(), schema_tag="t1")
+    _store(cache, "How many orders?", own)
+    tick()
+    _store(cache, "How many orders?")
+    tick()
+    _store(cache, "How many customers?")  # the demo's first entry goes, not the other database's
+    assert sorted((e.scope == own, e.question) for e in cache.entries) == [
+        (False, "How many customers?"),
+        (True, "How many orders?"),
+    ]
 
 
 def test_embeddings_find_a_paraphrase() -> None:
