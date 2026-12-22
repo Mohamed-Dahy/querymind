@@ -27,6 +27,7 @@ broken watch doesn't fail every hour forever. Any success resets the count.
 
 import logging
 import time
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -184,8 +185,16 @@ class WatchRunner:
         # The SQL ran: from here nothing may cost it its audit line (§8.7, audit QM-11).
         try:
             outcome = self._outcome(watch, result)
-        except Exception:  # a bug in reading the rows: the run still happened
-            logger.exception("watch result not checked", extra={"watch_id": str(watch.id)})
+        except Exception as exc:  # a bug in reading the rows: the run still happened
+            # Where it failed (the frames), not the message: it may quote a row value (QM-16).
+            logger.error(
+                "watch result not checked",
+                extra={
+                    "watch_id": str(watch.id),
+                    "error": type(exc).__name__,
+                    "trace": "".join(traceback.format_tb(exc.__traceback__)),
+                },
+            )
             outcome = _Outcome(status="Ran, but its result couldn't be checked.")
         self._write_audit(
             watch,

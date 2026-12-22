@@ -13,6 +13,7 @@ import pytest
 
 from querymind.logging_setup import (
     REDACTED,
+    SERVER_LOGGERS,
     JsonFormatter,
     RedactSecrets,
     configure_logging,
@@ -117,11 +118,12 @@ def test_a_key_in_a_traceback_is_hidden(written: tuple[logging.Logger, io.String
 
 @pytest.fixture
 def app_logging() -> Iterator[None]:
-    """configure_logging changes the global `querymind` logger: put it back afterwards."""
-    logger = logging.getLogger("querymind")
-    saved = (logger.handlers[:], logger.level, logger.propagate)
+    """configure_logging changes global loggers (ours and uvicorn's): put them back afterwards."""
+    loggers = [logging.getLogger(name) for name in ("querymind", *SERVER_LOGGERS)]
+    saved = [(logger.handlers[:], logger.level, logger.propagate) for logger in loggers]
     yield
-    logger.handlers, logger.level, logger.propagate = saved[0], saved[1], saved[2]
+    for logger, (handlers, level, propagate) in zip(loggers, saved, strict=True):
+        logger.handlers, logger.level, logger.propagate = handlers, level, propagate
 
 
 @pytest.mark.usefixtures("app_logging")
@@ -137,3 +139,23 @@ def test_the_apps_logging_hides_keys_from_every_module() -> None:
 
     assert GROQ_KEY not in stream.getvalue()
     assert f"gsk_{REDACTED}" in stream.getvalue()
+
+
+@pytest.mark.usefixtures("app_logging")
+@pytest.mark.parametrize("name", SERVER_LOGGERS)
+def test_uvicorn_s_own_lines_are_json_and_redacted_too(name: str) -> None:
+    # Audit QM-17: uvicorn's startup, error and access lines go through the same handler.
+    configure_logging()
+    [handler] = logging.getLogger(name).handlers
+    assert handler is logging.getLogger("querymind").handlers[0]
+    stream = io.StringIO()
+    handler.setStream(stream)  # type: ignore[attr-defined]
+
+    logging.getLogger(name).warning(
+        '%s - "%s %s HTTP/%s" %d', "1.2.3.4", "GET", f"/x?key={GROQ_KEY}", "1.1", 200
+    )
+
+    [line] = stream.getvalue().splitlines()
+    entry = json.loads(line)
+    assert (entry["logger"], entry["level"]) == (name, "WARNING")
+    assert GROQ_KEY not in line

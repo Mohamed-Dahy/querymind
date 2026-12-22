@@ -81,11 +81,18 @@ def summarize(llm: LLMProvider, *, question: str, result: QueryResult) -> Answer
         text, result=result, question=question, also_known=[view.shown]
     )
     if ungrounded:
+        # The numbers that matched nothing and the answer's length, never its text: it is
+        # written from the rows, so it can quote names, emails or amounts (audit QM-16).
         logger.warning(
             "summary used numbers not in the result, using fallback",
-            extra={"ungrounded": ungrounded, "llm_answer": text},
+            extra={"ungrounded": ungrounded, "answer_chars": len(text)},
         )
-        return AnswerSummary(text=fallback_answer(result), from_llm=False)
+        return AnswerSummary(
+            text=fallback_answer(result),
+            from_llm=False,
+            rejected_text=text,
+            ungrounded=tuple(ungrounded),
+        )
     return AnswerSummary(text=text, from_llm=True)
 
 

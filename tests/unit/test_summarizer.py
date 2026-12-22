@@ -1,6 +1,7 @@
 """summarize: LLM answer when it's grounded, safe fallback otherwise. Uses FakeLLMProvider."""
 
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -233,3 +234,19 @@ def test_a_result_too_wide_for_any_row_skips_the_llm() -> None:
 def test_the_fallback_cuts_a_huge_single_value() -> None:
     answer = fallback_answer(make_result(["report"], [["r" * 50_000]]))
     assert answer == "report: " + "r" * CELL_CHARS + CUT_MARK
+
+
+def test_a_rejected_answer_is_logged_by_its_numbers_never_its_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Audit QM-16: the answer is written from the rows (names, emails, amounts).
+    fake = FakeLLMProvider(["Margaret Peacock handled the most orders: 165."])
+
+    with caplog.at_level(logging.WARNING, logger="querymind.agent.summarizer"):
+        summarize(fake, question="Who handled the most orders?", result=TOP_EMPLOYEE)
+
+    [record] = caplog.records
+    assert record.__dict__["ungrounded"] == ["165"]
+    assert record.__dict__["answer_chars"] == len("Margaret Peacock handled the most orders: 165.")
+    assert "llm_answer" not in record.__dict__
+    assert "Margaret" not in str(record.__dict__)

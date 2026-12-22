@@ -1,5 +1,6 @@
 """One scheduled run of a watch (8.1, scheduler/runner.py), on fakes: no database, no LLM."""
 
+import logging
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -361,3 +362,24 @@ def test_a_result_that_can_t_be_checked_is_still_audited_as_a_run(
     assert watches.runs[0]["status"] == result.status
     assert watches.runs[0]["failures"] == 0
     assert watches.items == []
+
+
+def test_a_result_that_can_t_be_checked_is_logged_without_the_error_s_message(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Audit QM-16: an exception's message can quote a row value; the frames say where it broke.
+    def broken(*args: Any, **kwargs: Any) -> None:
+        value = "ana@" + "example.com"  # a row value: in the message, not in the code's text
+        raise ValueError(f"could not read {value!r}")
+
+    monkeypatch.setattr("querymind.scheduler.runner.describe_report", broken)
+
+    with caplog.at_level(logging.ERROR, logger="querymind.scheduler.runner"):
+        run(a_watch("report"), FakePipeline(by_category()))
+
+    [record] = caplog.records
+    assert record.getMessage() == "watch result not checked"
+    assert record.__dict__["error"] == "ValueError"
+    assert "broken" in record.__dict__["trace"]  # the frame where it failed
+    assert record.exc_info is None
+    assert "ana@example.com" not in str(record.__dict__)

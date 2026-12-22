@@ -97,6 +97,12 @@ class AnswerSummary(BaseModel):
     # False = the LLM's answer was replaced (it used numbers not in the result, or the LLM
     # failed), and `text` is a templated sentence built from the data.
     from_llm: bool
+    # Set only when grounding replaced the LLM's answer: its own sentence and the numbers in
+    # it that matched nothing. Kept off every output (`exclude`: never sent, saved or logged,
+    # as the sentence is written from the rows, audit QM-16); the answer-quality eval
+    # (evals/quality.py) judges this sentence rather than the template.
+    rejected_text: str | None = Field(default=None, exclude=True, repr=False)
+    ungrounded: tuple[str, ...] = Field(default=(), exclude=True, repr=False)
 
 
 class SanityWarning(BaseModel):
