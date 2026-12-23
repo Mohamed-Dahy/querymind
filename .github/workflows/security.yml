@@ -62,5 +62,18 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
 
       # --disable-pip --no-deps: check the locked list as it is, without pip resolving it again.
+      #
+      # Ignored, after reading them (2026-12-23): orjson 3.13.0's 4 advisories (a JSON key swap and
+      # 3 memory bugs in loads/dumps). No release fixes them yet (3.13.0 is the newest), and our code
+      # never calls orjson: only LangSmith's trace upload (we trace with Langfuse, LangSmith is off)
+      # and the client for a remote LangGraph server (our graph runs in-process) do. Remove these
+      # when orjson ships a fix. orjson isn't one of our direct dependencies, so Dependabot's weekly
+      # updates won't propose it; its security updates (repo Settings > Code security) will.
+      # Any other advisory still fails the run.
       - name: Python, shipped packages (fails on any known vulnerability)
-        run: uvx "$PIP_AUDIT" -r shipped.txt --disable-pip --no-deps --progress-spinner off
+        run: >-
+          uvx "$PIP_AUDIT" -r shipped.txt --disable-pip --no-deps --progress-spinner off
+          --ignore-vuln PYSEC-2026-4403
+          --ignore-vuln PYSEC-2026-4404
+          --ignore-vuln PYSEC-2026-4405
+          --ignore-vuln PYSEC-2026-4406
