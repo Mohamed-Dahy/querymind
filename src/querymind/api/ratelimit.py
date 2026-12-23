@@ -1,7 +1,7 @@
 """Rate limits (5.6): how many questions, re-runs, logins and sign-ups, per user, per IP, in total.
 
     limits = RateLimits.from_settings(settings)
-    limits.check_question(user_id)        # raises RateLimitedError(retry_after_seconds=…) when over
+    limits.check_question(user_id, demo_key=True)   # raises RateLimitedError(retry_after_seconds=…)
 
 Each limit is a **sliding window**: "at most N in the last W seconds", counted from timestamps, so
 there is no burst at the turn of a minute the way a fixed "per calendar minute" counter allows.
@@ -9,8 +9,10 @@ A request is checked against all its limits first, and counted in all of them on
 has room: a refused request uses up nothing.
 
 Why each one:
-- questions per user (minute, day): every question costs LLM calls on our key (until BYOK, 5.8);
-- questions for everyone, per day: open sign-up means many accounts could add up to any bill;
+- questions per user (minute, day): each one runs SQL, and on the demo key costs LLM calls;
+- questions for everyone, per day: open sign-up means many accounts could add up to any bill on
+  our demo key. Only questions on that key count (audit QM-07): a workspace on its own key (5.8)
+  pays its own LLM calls, so five throwaway accounts can't lock it out for the day;
 - re-runs per user: no LLM, but each runs SQL on the database;
 - logins per IP and per email: password guessing, and Argon2id spends ~64 MiB on each attempt;
 - sign-ups per IP: creating accounts in bulk.
@@ -42,6 +44,8 @@ LimitName = Literal[
     "questions_minute",
     "questions_day",
     "questions_everyone",
+    "questions_at_once",
+    "questions_busy",
     "reruns",
     "logins",
     "signups",
@@ -58,6 +62,10 @@ class RateLimitedError(Exception):
         super().__init__(message)
         self.retry_after_seconds = retry_after_seconds
         self.limit: LimitName = limit
+
+
+# A refused "at once" question: how long to wait (one of the running ones is likely done by then).
+AT_ONCE_RETRY_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -125,6 +133,8 @@ class RateLimits:
         key_checks_per_hour: int = 10,
         connection_checks_per_hour: int = 10,
         member_adds_per_hour: int = 30,
+        questions_at_once_per_user: int = 3,
+        questions_at_once_total: int = 24,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         # Check-then-count over several windows as one step: two requests can't both take the
@@ -144,6 +154,12 @@ class RateLimits:
         self._key_checks = window(key_checks_per_hour, HOUR)
         self._connection_checks = window(connection_checks_per_hour, HOUR)
         self._member_adds = window(member_adds_per_hour, HOUR)
+        # Questions running now (audit QM-13): each holds a worker thread while it waits on the LLM
+        # or the database, and the threads are shared with logins and every other request.
+        self._at_once_per_user = questions_at_once_per_user
+        self._at_once_total = questions_at_once_total
+        self._running: dict[str, int] = {}
+        self._running_total = 0
         # What each limit says when it refuses, with its number (the user can plan around it).
         self._messages: dict[LimitName, str] = {
             "questions_minute": (
@@ -157,6 +173,14 @@ class RateLimits:
             "questions_everyone": (
                 "QueryMind has answered as many questions today as it can for everyone. "
                 "Please try again later."
+            ),
+            "questions_at_once": (
+                f"You can have {questions_at_once_per_user} questions running at once. "
+                "Please wait for one of them to finish."
+            ),
+            "questions_busy": (
+                "QueryMind is answering as many questions as it can right now. "
+                "Please try again in a few seconds."
             ),
             "reruns": (
                 f"You can re-run {reruns_per_minute} questions a minute. Please wait a moment."
@@ -192,6 +216,8 @@ class RateLimits:
             key_checks_per_hour=settings.rate_key_checks_per_hour,
             connection_checks_per_hour=settings.rate_connection_checks_per_hour,
             member_adds_per_hour=settings.rate_member_adds_per_hour,
+            questions_at_once_per_user=settings.rate_questions_at_once_per_user,
+            questions_at_once_total=settings.rate_questions_at_once_total,
             clock=clock,
         )
 
@@ -210,15 +236,53 @@ class RateLimits:
             for window, key, _ in checks:
                 window.add(key)
 
-    def check_question(self, user_id: UUID) -> None:
+    def check_question(self, user_id: UUID, *, demo_key: bool) -> None:
+        """A question: the user's own limits always; the total for everyone only on the demo key.
+
+        `demo_key` has no default: each caller must say whose LLM key answers (audit QM-07).
+        """
         user = str(user_id)
-        self._check(
-            [
-                (self._questions_minute, user, "questions_minute"),
-                (self._questions_day, user, "questions_day"),
-                (self._questions_total, "everyone", "questions_everyone"),
-            ]
+        checks: list[tuple[SlidingWindow, str, LimitName]] = [
+            (self._questions_minute, user, "questions_minute"),
+            (self._questions_day, user, "questions_day"),
+        ]
+        if demo_key:
+            checks.append((self._questions_total, "everyone", "questions_everyone"))
+        self._check(checks)
+
+    def start_question(self, user_id: UUID) -> None:
+        """One more question running now, if the user and the server have room (audit QM-13).
+        Every successful call needs exactly one `end_question` (`limit_questions` does both).
+
+        Raises:
+            RateLimitedError: the user has `questions_at_once_per_user` running
+                (`questions_at_once`), or the server `questions_at_once_total` (`questions_busy`).
+        """
+        user = str(user_id)
+        with self._lock:
+            mine = self._running.get(user, 0)
+            if mine >= self._at_once_per_user:
+                name: LimitName = "questions_at_once"
+            elif self._running_total >= self._at_once_total:
+                name = "questions_busy"
+            else:
+                self._running[user] = mine + 1
+                self._running_total += 1
+                return
+        raise RateLimitedError(
+            self._messages[name], retry_after_seconds=AT_ONCE_RETRY_SECONDS, limit=name
         )
+
+    def end_question(self, user_id: UUID) -> None:
+        """The question that `start_question` let in has ended (answered, failed or cancelled)."""
+        user = str(user_id)
+        with self._lock:
+            left = self._running.get(user, 0) - 1
+            if left > 0:
+                self._running[user] = left
+            else:
+                self._running.pop(user, None)
+            self._running_total = max(0, self._running_total - 1)
 
     def check_rerun(self, user_id: UUID) -> None:
         self._check([(self._reruns, str(user_id), "reruns")])

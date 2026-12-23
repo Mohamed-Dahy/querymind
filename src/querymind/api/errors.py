@@ -23,9 +23,11 @@ from querymind.db.errors import (
     NoReadableTablesError,
     QueryExecutionError,
     QueryTimeoutError,
+    QueryTooHeavyError,
     RemoteLoginError,
     RemoteTlsError,
     RemoteUnreachableError,
+    ResultTooLargeError,
     UnsafeConnectionError,
     WritableLoginError,
 )
@@ -40,6 +42,7 @@ from querymind.llm.key_check import KeyCheckError
 from querymind.safety.errors import UnsafeSqlError
 from querymind.safety.permissions import NoPermittedTablesError
 from querymind.safety.row_scope import RowScopeInvalidError
+from querymind.scheduler.mailer import MailError
 from querymind.secrets.errors import SecretUnreadableError
 from querymind.store.errors import (
     AccountNotFoundError,
@@ -52,12 +55,21 @@ from querymind.store.errors import (
     ConversationOtherDatabaseError,
     DictionaryEditError,
     DictionaryNotFoundError,
+    EmailCheckInvalidError,
+    EmailCheckLimitError,
+    EmailNotVerifiedError,
+    EmailOffError,
+    FeedbackNotFoundError,
+    FeedbackStateError,
     LastAdminError,
     MemberNotFoundError,
     OnboardingRunningError,
     StoreUnavailableError,
     TableAccessInvalidError,
     TurnNotFoundError,
+    WatchLimitError,
+    WatchNotFoundError,
+    WatchShapeError,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,6 +80,10 @@ logger = logging.getLogger(__name__)
 ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     UnsafeSqlError: (422, "unsafe_sql"),
     QueryTimeoutError: (504, "query_timeout"),
+    QueryTooHeavyError: (422, "query_too_heavy"),  # before its parent, below
+    ResultTooLargeError: (422, "result_too_large"),  # QM-01, also before its parent
+    FeedbackNotFoundError: (404, "feedback_not_found"),  # 9.5
+    FeedbackStateError: (409, "feedback_not_approvable"),
     QueryExecutionError: (502, "query_failed"),
     DatabaseUnavailableError: (503, "db_unavailable"),
     LLMRateLimitError: (429, "llm_rate_limited"),
@@ -110,7 +126,15 @@ ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     # Members (5.12).
     AccountNotFoundError: (404, "account_not_found"),
     AlreadyMemberError: (409, "already_member"),
+    EmailNotVerifiedError: (409, "email_not_verified"),  # audit QM-06
     LastAdminError: (409, "last_admin"),
+    WatchNotFoundError: (404, "watch_not_found"),  # 8.1
+    WatchLimitError: (409, "watch_limit"),
+    WatchShapeError: (422, "watch_needs_time_series"),  # 8.2: only a line can be watched
+    EmailCheckInvalidError: (422, "email_check_invalid"),  # 8.3
+    EmailCheckLimitError: (429, "email_check_limit"),
+    EmailOffError: (409, "email_off"),
+    MailError: (502, "email_failed"),
 }
 
 # LLM errors carry the vendor's raw reply (status codes, JSON bodies), so the client gets a

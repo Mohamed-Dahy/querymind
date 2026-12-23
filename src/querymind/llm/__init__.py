@@ -14,7 +14,11 @@ from querymind.llm.errors import (
     LLMProviderError,
     LLMRateLimitError,
 )
-from querymind.llm.factory import create_embedding_provider, create_llm_provider
+from querymind.llm.factory import (
+    create_embedding_provider,
+    create_llm_provider,
+    create_small_llm_provider,
+)
 
 __all__ = [
     "EmbeddingProvider",
@@ -26,4 +30,5 @@ __all__ = [
     "LLMRateLimitError",
     "create_embedding_provider",
     "create_llm_provider",
+    "create_small_llm_provider",
 ]

@@ -24,6 +24,107 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/examples": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Learned Examples
+         * @description This workspace's learned examples, newest first.
+         */
+        get: operations["learned_examples_admin_examples_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/examples/{example_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Example
+         * @description Stop using a learned example. Already gone is fine.
+         */
+        delete: operations["remove_example_admin_examples__example_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Review Queue
+         * @description This workspace's ratings, newest first: all, or only 👍/👎, or only one status.
+         */
+        get: operations["review_queue_admin_feedback_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/feedback/{feedback_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve
+         * @description Make a 👍 answer a learned example: its question and SQL, shown to the LLM next time a
+         *     close question is asked on the same database in this workspace.
+         */
+        post: operations["approve_admin_feedback__feedback_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/feedback/{feedback_id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss
+         * @description Mark a rating reviewed, with nothing to keep.
+         */
+        post: operations["dismiss_admin_feedback__feedback_id__dismiss_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/members": {
         parameters: {
             query?: never;
@@ -39,7 +140,8 @@ export interface paths {
         put?: never;
         /**
          * Add Member
-         * @description Add someone who has signed up to your workspace, with a role. Admins only; audited.
+         * @description Add someone who has signed up to your workspace, with a role. When this server sends
+         *     email, their address must be verified. Admins only; audited.
          */
         post: operations["add_member_admin_members_post"];
         delete?: never;
@@ -122,6 +224,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ask/change/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask Change Stream
+         * @description "Why did it change?" (7.2): a follow-up that splits an earlier answer's change between two
+         *     periods by 2-3 dimensions, streamed like `POST /ask/stream`.
+         *
+         *     Send the earlier answer's `conversation_id`, its measure and time column, and the two
+         *     periods. The `final` reply's `change` holds the breakdown (each dimension's biggest movers,
+         *     the best one first) and `answer` is its sentence. The SQL is validated and limited like any
+         *     question's. If the agent's rows can't be broken down, the reply is a plain answer with a
+         *     warning and `change` null.
+         */
+        post: operations["ask_change_stream_ask_change_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ask/stream": {
         parameters: {
             query?: never;
@@ -142,6 +271,51 @@ export interface paths {
          *     audit log says `cancelled`).
          */
         post: operations["ask_stream_ask_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/email-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Email Status
+         * @description Whether email is on here, and whether your address is checked.
+         */
+        get: operations["email_status_auth_email_check_get"];
+        put?: never;
+        /**
+         * Send Link
+         * @description Email a link to your address; opening it (logged in) checks the address. At most 3 an
+         *     hour; each works once, for a day.
+         */
+        post: operations["send_link_auth_email_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/email-check/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm
+         * @description The link was opened: your address is checked.
+         */
+        post: operations["confirm_auth_email_check_confirm_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -294,6 +468,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/boards/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan Board
+         * @description Plan a dashboard: its title and the questions to ask, one chart each.
+         */
+        post: operations["plan_board_boards_plan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/catalog": {
         parameters: {
             query?: never;
@@ -346,7 +540,8 @@ export interface paths {
         };
         /**
          * List Connections
-         * @description The workspace's own databases, by name. Passwords are never shown.
+         * @description The workspace's own databases, by name. Passwords are never shown, and where each one is
+         *     (host, port, database, login) only to admins.
          */
         get: operations["list_connections_connections_get"];
         put?: never;
@@ -522,6 +717,51 @@ export interface paths {
         patch: operations["update_conversation_conversations__conversation_id__patch"];
         trace?: never;
     };
+    "/conversations/{conversation_id}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * My Ratings
+         * @description Your ratings in one conversation, to show the thumbs as you left them.
+         */
+        get: operations["my_ratings_conversations__conversation_id__feedback_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/conversations/{conversation_id}/turns/{n}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Rate Turn
+         * @description Rate one of your answers: 👍 (it can become an example) or 👎 (with what was wrong).
+         *     Rating again changes it.
+         */
+        put: operations["rate_turn_conversations__conversation_id__turns__n__feedback_put"];
+        post?: never;
+        /**
+         * Unrate Turn
+         * @description Take your rating back. Already gone is fine.
+         */
+        delete: operations["unrate_turn_conversations__conversation_id__turns__n__feedback_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/conversations/{conversation_id}/turns/{n}/rerun": {
         parameters: {
             query?: never;
@@ -574,10 +814,73 @@ export interface paths {
         /**
          * Health
          * @description Liveness check: the server is up. It doesn't touch the DB or LLM (see DEV_GUIDE).
+         *
+         *     `async def` (audit QM-13): it runs on the event loop, not in a worker thread, so it still
+         *     answers when slow requests hold every thread (the container healthcheck must not fail then).
          */
         get: operations["health_health_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Inbox
+         * @description Your alerts, reports and notices, newest first, and how many are unread.
+         */
+        get: operations["get_inbox_inbox_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/inbox/read-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read All
+         * @description Mark every item read.
+         */
+        post: operations["read_all_inbox_read_all_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/inbox/{item_id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read Item
+         * @description Mark one item read. Already read, or gone, is fine.
+         */
+        post: operations["read_item_inbox__item_id__read_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -725,6 +1028,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/watches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Watches
+         * @description Your watches in this workspace, in the order you made them.
+         */
+        get: operations["list_watches_watches_get"];
+        put?: never;
+        /**
+         * Create Watch
+         * @description Watch a saved answer: an alert when its newest value is unusual, or a report on a
+         *     schedule. Its SQL runs once now, as a re-run, to check it.
+         */
+        post: operations["create_watch_watches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/watches/{watch_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Watch
+         * @description Delete a watch and its inbox items. Already gone is fine.
+         */
+        delete: operations["delete_watch_watches__watch_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/watches/{watch_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Watch
+         * @description Let a paused watch run on its schedule again, from its next moment.
+         */
+        post: operations["resume_watch_watches__watch_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/watches/{watch_id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Watch
+         * @description Run a watch now, as on its schedule (an alert only writes to the inbox if it finds
+         *     something). A paused watch that runs fine runs on its schedule again.
+         */
+        post: operations["run_watch_watches__watch_id__run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -839,6 +1228,12 @@ export interface components {
              * @default []
              */
             attempts: components["schemas"]["FailedAttempt"][];
+            /** @description 9.2: set when the SQL came from the answer cache: it was checked and run again now, as you, and the answer is the template's. Null: written for this question */
+            cache?: components["schemas"]["CacheInfo"] | null;
+            /** @description "Why did it change?" (7.2, POST /ask/change/stream): the breakdown, its sentence is `answer`. Null on every other answer */
+            change?: components["schemas"]["ChangeBreakdown"] | null;
+            /** @description The chart that fits these rows, as column positions (7.1); kind 'none' says why there is none. Null on answers saved before 7.1 */
+            chart?: components["schemas"]["ChartSpec"] | null;
             /** Columns */
             columns: string[];
             /**
@@ -929,10 +1324,20 @@ export interface components {
              */
             tables_used: string[];
             /**
+             * Trace Url
+             * @description This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off
+             */
+            trace_url?: string | null;
+            /**
              * Truncated
              * @description True if more rows existed than the row limit
              */
             truncated: boolean;
+            /**
+             * Turn
+             * @description This answer's turn number in its conversation, from 1: what a re-run or a watch (POST /watches) names. Null when history is off (the turn wasn't saved)
+             */
+            turn?: number | null;
             /** @description Which model answered, on whose key, its tokens and cost */
             usage?: components["schemas"]["LLMUsage"] | null;
             /**
@@ -953,7 +1358,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "unsafe" | "db_error" | "timeout" | "suspicious";
+            kind: "unsafe" | "db_error" | "timeout" | "suspicious" | "too_heavy" | "too_large";
             /** Message */
             message: string;
             /**
@@ -971,7 +1376,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "ask" | "rerun" | "signup" | "login" | "login_failed" | "logout" | "llm_key_saved" | "llm_key_deleted" | "llm_key_refused" | "connection_saved" | "connection_tested" | "connection_refused" | "connection_deleted" | "onboarding_started" | "dictionary_edited" | "table_access_changed" | "row_scope_changed" | "member_added" | "role_changed" | "member_removed" | "workspace_switched";
+            action: "ask" | "rerun" | "signup" | "login" | "login_failed" | "logout" | "llm_key_saved" | "llm_key_deleted" | "llm_key_refused" | "connection_saved" | "connection_tested" | "connection_refused" | "connection_deleted" | "onboarding_started" | "dictionary_edited" | "table_access_changed" | "row_scope_changed" | "member_added" | "role_changed" | "member_removed" | "workspace_switched" | "watch_saved" | "watch_deleted" | "watch_ran" | "email_checked" | "feedback_given" | "example_approved" | "feedback_dismissed" | "example_removed";
             /**
              * At
              * Format: date-time
@@ -1049,6 +1454,30 @@ export interface components {
             /** Version Note */
             version_note: string;
         };
+        /** BoardPlanResponse */
+        BoardPlanResponse: {
+            /**
+             * Questions
+             * @description Ask each one (POST /ask/stream) for one chart; at most 6
+             */
+            questions: string[];
+            /** Title */
+            title: string;
+        };
+        /** BoardRequest */
+        BoardRequest: {
+            /**
+             * Connection Id
+             * @description One of the workspace's own databases; leave out for the demo
+             */
+            connection_id?: string | null;
+            /**
+             * Request
+             * @description The dashboard you want, in one sentence
+             * @example Build me a sales overview
+             */
+            request: string;
+        };
         /** BusinessMeaning */
         BusinessMeaning: {
             /** Database */
@@ -1061,6 +1490,22 @@ export interface components {
             metrics: components["schemas"]["MetricMeaning"][];
             /** Tables */
             tables: components["schemas"]["TableMeaning"][];
+        };
+        /**
+         * CacheInfo
+         * @description 9.2: this answer's SQL was reused from an earlier question (no LLM call).
+         */
+        CacheInfo: {
+            /**
+             * Saved Usd
+             * @description What answering it the first time cost: what this answer saved (list price)
+             */
+            saved_usd: number | null;
+            /**
+             * Similarity
+             * @description 1 = the same question; less = a close paraphrase
+             */
+            similarity: number;
         };
         /** Catalog */
         Catalog: {
@@ -1100,6 +1545,118 @@ export interface components {
             primary_key: string[];
             /** Row Count */
             row_count: number | null;
+        };
+        /**
+         * ChangeAskRequest
+         * @description "Why did it change?" (7.2): a follow-up on an earlier answer, with what to explain.
+         */
+        ChangeAskRequest: {
+            change: components["schemas"]["ChangeRequest"];
+            /**
+             * Connection Id
+             * @description Ask one of the workspace's own databases (GET /connections). Leave it out for the demo database. A follow-up stays on its conversation's database.
+             */
+            connection_id?: string | null;
+            /**
+             * Conversation Id
+             * Format: uuid
+             * @description The conversation of the earlier answer: its SQL defines the measure
+             */
+            conversation_id: string;
+            /**
+             * Question
+             * @description A question about the data, in plain language
+             * @example Which 5 products are the most expensive?
+             */
+            question: string;
+        };
+        /**
+         * ChangeBreakdown
+         * @description The whole explanation: totals, each dimension's movers, and one sentence.
+         */
+        ChangeBreakdown: {
+            /** After Label */
+            after_label: string;
+            /** Before Label */
+            before_label: string;
+            /**
+             * Dimensions
+             * @description The one that explains it best first
+             */
+            dimensions: components["schemas"]["DimensionBreakdown"][];
+            /** Measure */
+            measure: string;
+            /**
+             * Percent Change
+             * @description null when the earlier total was 0
+             */
+            percent_change: number | null;
+            /** Sentence */
+            sentence: string;
+            /** Total After */
+            total_after: number;
+            /** Total Before */
+            total_before: number;
+            /** Total Change */
+            total_change: number;
+        };
+        /**
+         * ChangeRequest
+         * @description What to explain: a measure between two values of a time column of an earlier answer.
+         */
+        ChangeRequest: {
+            /**
+             * After
+             * @description The later period, as the time column held it
+             */
+            after: string | number;
+            /**
+             * Before
+             * @description The earlier period, as the time column held it
+             */
+            before: string | number;
+            /**
+             * Measure
+             * @description The number column, e.g. sales
+             */
+            measure: string;
+            /**
+             * Period Column
+             * @description The time column, e.g. order_month
+             */
+            period_column: string;
+        };
+        /**
+         * ChartSpec
+         * @description The chart for a result, as column positions; `kind="none"` + `reason` when none fits.
+         */
+        ChartSpec: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "line" | "bar" | "stacked_bar" | "none";
+            /**
+             * Reason
+             * @description Why there is no chart (kind none)
+             */
+            reason?: string | null;
+            /**
+             * Series
+             * @description The number columns drawn (lines or bars)
+             * @default []
+             */
+            series: number[];
+            /**
+             * Stack
+             * @description Stacked bar only: the column whose values split each bar
+             */
+            stack?: number | null;
+            /**
+             * X
+             * @description The column along the axis (time or labels)
+             */
+            x?: number | null;
         };
         /**
          * CheckedEvent
@@ -1145,6 +1702,11 @@ export interface components {
             options: string[];
             /** Question */
             question: string;
+            /**
+             * Trace Url
+             * @description This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off
+             */
+            trace_url?: string | null;
             /** @description Which model answered, on whose key, its tokens and cost */
             usage?: components["schemas"]["LLMUsage"] | null;
         };
@@ -1164,6 +1726,10 @@ export interface components {
         /**
          * ConnectionInfo
          * @description A saved database, as the API shows it. There is no field for the password.
+         *
+         *     Where it is (host, port, database) and which login reads it are for admins only (audit QM-08):
+         *     the other roles pick a database by name, and an address plus a login name is half of what an
+         *     attacker needs to try that database directly.
          */
         ConnectionInfo: {
             /**
@@ -1177,10 +1743,16 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
-            /** Dbname */
-            dbname: string;
-            /** Host */
-            host: string;
+            /**
+             * Dbname
+             * @description Admins only: null for the other roles
+             */
+            dbname?: string | null;
+            /**
+             * Host
+             * @description Admins only: null for the other roles
+             */
+            host?: string | null;
             /**
              * Id
              * Format: uuid
@@ -1188,15 +1760,43 @@ export interface components {
             id: string;
             /** Name */
             name: string;
-            /** Port */
-            port: number;
+            /**
+             * Port
+             * @description Admins only: null for the other roles
+             */
+            port?: number | null;
             /**
              * Sslmode
              * @enum {string}
              */
             sslmode: "verify-full" | "require" | "prefer" | "disable";
-            /** User */
-            user: string;
+            /**
+             * User
+             * @description Admins only: null for the other roles
+             */
+            user?: string | null;
+        };
+        /**
+         * Contributor
+         * @description One value of a dimension, and how much of the change it explains.
+         */
+        Contributor: {
+            /** After */
+            after: number;
+            /** Before */
+            before: number;
+            /**
+             * Change
+             * @description after - before
+             */
+            change: number;
+            /**
+             * Share
+             * @description change / the total change, e.g. 0.72; null when the total didn't change
+             */
+            share: number | null;
+            /** Value */
+            value: string;
         };
         /**
          * ConversationDetail
@@ -1330,6 +1930,47 @@ export interface components {
              */
             reviewed: boolean;
         };
+        /** DimensionBreakdown */
+        DimensionBreakdown: {
+            /**
+             * Contributors
+             * @description The biggest movers first
+             */
+            contributors: components["schemas"]["Contributor"][];
+            /** Dimension */
+            dimension: string;
+            /**
+             * Top Share
+             * @description The biggest mover's share: how concentrated
+             */
+            top_share: number | null;
+        };
+        /** EmailCheckConfirm */
+        EmailCheckConfirm: {
+            /**
+             * Token
+             * @description From the link's #token=
+             */
+            token: string;
+        };
+        /** EmailCheckStatus */
+        EmailCheckStatus: {
+            /**
+             * Checked At
+             * @description When you checked it; null = not yet
+             */
+            checked_at: string | null;
+            /**
+             * Email
+             * @description Your address: where alerts would go
+             */
+            email: string;
+            /**
+             * Email On
+             * @description Whether this server sends email at all (SMTP set up)
+             */
+            email_on: boolean;
+        };
         /**
          * ErrorEvent
          * @description The last event of a failed run: exactly what `POST /ask` sends with its error status.
@@ -1358,7 +1999,7 @@ export interface components {
              * @description Which of QueryMind's limits was reached (rate_limited only)
              * @example questions_minute
              */
-            limit?: ("questions_minute" | "questions_day" | "questions_everyone" | "reruns" | "logins" | "signups" | "key_checks" | "connection_checks" | "member_adds") | null;
+            limit?: ("questions_minute" | "questions_day" | "questions_everyone" | "questions_at_once" | "questions_busy" | "reruns" | "logins" | "signups" | "key_checks" | "connection_checks" | "member_adds") | null;
             /**
              * Message
              * @example Only SELECT queries are allowed.
@@ -1510,6 +2151,11 @@ export interface components {
             /** Message */
             message: string;
         };
+        /** ExampleList */
+        ExampleList: {
+            /** Examples */
+            examples: components["schemas"]["LearnedExample"][];
+        };
         /**
          * ExamplesEvent
          * @description The questions of the solved examples shown to the LLM.
@@ -1532,11 +2178,68 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "unsafe" | "db_error" | "timeout" | "suspicious";
+            kind: "unsafe" | "db_error" | "timeout" | "suspicious" | "too_heavy" | "too_large";
             /** Message */
             message: string;
             /** Sql */
             sql: string;
+        };
+        /**
+         * Feedback
+         * @description One rating, with the turn it is about (what a reviewer needs to judge it).
+         */
+        Feedback: {
+            /** Comment */
+            comment: string | null;
+            /** Connection Id */
+            connection_id: string | null;
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** N */
+            n: number;
+            /** Question */
+            question: string;
+            /** Rating */
+            rating: number;
+            /** Sql */
+            sql: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "new" | "approved" | "dismissed";
+        };
+        /** FeedbackBody */
+        FeedbackBody: {
+            /**
+             * Comment
+             * @description What was wrong (optional)
+             */
+            comment?: string | null;
+            /**
+             * Rating
+             * @description 1 = a good answer (👍), -1 = a wrong one (👎)
+             * @enum {integer}
+             */
+            rating: 1 | -1;
+        };
+        /** FeedbackPage */
+        FeedbackPage: {
+            /** Items */
+            items: components["schemas"]["Feedback"][];
         };
         /**
          * FinalEvent
@@ -1589,6 +2292,55 @@ export interface components {
             status: string;
             /** Version */
             version: string;
+        };
+        /**
+         * InboxItem
+         * @description One alert, report or notice in the owner's inbox.
+         */
+        InboxItem: {
+            /** Body */
+            body: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "anomaly" | "report" | "paused";
+            /** Numbers */
+            numbers: {
+                [key: string]: unknown;
+            };
+            /** Read At */
+            read_at: string | null;
+            /** Title */
+            title: string;
+            /**
+             * Watch Id
+             * Format: uuid
+             */
+            watch_id: string;
+        };
+        /** InboxList */
+        InboxList: {
+            /**
+             * Items
+             * @description The newest items first (at most 100)
+             */
+            items: components["schemas"]["InboxItem"][];
+            /**
+             * Unread
+             * @description How many of all items are unread
+             */
+            unread: number;
         };
         /** JoinMeaning */
         JoinMeaning: {
@@ -1665,6 +2417,41 @@ export interface components {
              * @description The LLM provider, e.g. groq
              */
             provider: string;
+            /**
+             * Route
+             * @description 9.3: how the demo key routed the question. easy: the small model wrote the SQL; hard: the strong one (`model`). Null: no routing (own key, or routing off)
+             */
+            route?: ("easy" | "hard") | null;
+            /**
+             * Small Model
+             * @description 9.3: the small model's id when routing is on (it also writes the summary)
+             */
+            small_model?: string | null;
+        };
+        /**
+         * LearnedExample
+         * @description 9.5: an approved question with its SQL (store/feedback.py), shown to the LLM as a solved
+         *     example of its workspace and database.
+         */
+        LearnedExample: {
+            /** Connection Id */
+            connection_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Question */
+            question: string;
+            /** Sql */
+            sql: string;
+            /** Tables */
+            tables: string[];
         };
         /** LoginRequest */
         LoginRequest: {
@@ -1724,6 +2511,11 @@ export interface components {
             added_at: string;
             /** Email */
             email: string;
+            /**
+             * Email Checked
+             * @description Whether its owner verified the address (a link sent to it was opened)
+             */
+            email_checked: boolean;
             /**
              * Role
              * @enum {string}
@@ -1856,6 +2648,20 @@ export interface components {
             suites: string[];
             /** Title */
             title: string;
+        };
+        /** MyRating */
+        MyRating: {
+            /** Comment */
+            comment: string | null;
+            /** N */
+            n: number;
+            /** Rating */
+            rating: number;
+        };
+        /** MyRatings */
+        MyRatings: {
+            /** Ratings */
+            ratings: components["schemas"]["MyRating"][];
         };
         /**
          * OnboardingInfo
@@ -2011,6 +2817,11 @@ export interface components {
             message: string;
             /** Question */
             question: string;
+            /**
+             * Trace Url
+             * @description This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off
+             */
+            trace_url?: string | null;
             /** @description Which model answered, on whose key, its tokens and cost */
             usage?: components["schemas"]["LLMUsage"] | null;
         };
@@ -2019,6 +2830,8 @@ export interface components {
          * @description Fresh rows from a saved answer's SQL. They may no longer match the saved answer's words.
          */
         RerunResponse: {
+            /** @description The chart that fits the fresh rows (7.1), as in AskResponse */
+            chart?: components["schemas"]["ChartSpec"] | null;
             /** Columns */
             columns: string[];
             /**
@@ -2254,6 +3067,35 @@ export interface components {
              * @description The steps of that run; empty if it didn't stream
              */
             trace: (components["schemas"]["StepEvent"] | components["schemas"]["SchemaEvent"] | components["schemas"]["RewriteEvent"] | components["schemas"]["ExamplesEvent"] | components["schemas"]["SqlEvent"] | components["schemas"]["ValidatedEvent"] | components["schemas"]["AttemptFailedEvent"] | components["schemas"]["CheckedEvent"])[];
+        };
+        /**
+         * Schedule
+         * @description How often a watch runs. `hour` and `weekday` are in the owner's time zone.
+         */
+        Schedule: {
+            /**
+             * Every
+             * @enum {string}
+             */
+            every: "hour" | "day" | "week";
+            /**
+             * Hour
+             * @description Daily and weekly: the hour (0-23)
+             * @default 9
+             */
+            hour: number;
+            /**
+             * Timezone
+             * @description An IANA name: Europe/Berlin
+             * @default UTC
+             */
+            timezone: string;
+            /**
+             * Weekday
+             * @description Weekly: Monday 0 ... Sunday 6
+             * @default 0
+             */
+            weekday: number;
         };
         /**
          * SchemaEvent
@@ -2511,6 +3353,103 @@ export interface components {
             type: string;
         };
         /**
+         * Watch
+         * @description A saved watch, with how its last run went.
+         */
+        Watch: {
+            /** Connection Id */
+            connection_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Email */
+            email: boolean;
+            /** Failures */
+            failures: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "alert" | "report";
+            /** Last Run At */
+            last_run_at: string | null;
+            /** Last Status */
+            last_status: string | null;
+            /** Last Value */
+            last_value: number | null;
+            /** Name */
+            name: string;
+            /**
+             * Next Run At
+             * Format: date-time
+             */
+            next_run_at: string;
+            /** Paused Reason */
+            paused_reason: string | null;
+            /** Question */
+            question: string;
+            schedule: components["schemas"]["Schedule"];
+            /** Sql */
+            sql: string;
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+        };
+        /**
+         * WatchCreate
+         * @description Make a watch from a saved answer. Only which answer: its question, SQL and database are
+         *     read on the server from the saved turn, never sent by the client.
+         */
+        WatchCreate: {
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /**
+             * Email
+             * @description Also email me (once my address is checked)
+             * @default false
+             */
+            email: boolean;
+            /**
+             * Kind
+             * @description alert: tell me when the newest value is unusual (a line chart only); report: send me the numbers on a schedule
+             * @enum {string}
+             */
+            kind: "alert" | "report";
+            /**
+             * N
+             * @description The answer's turn number (`turn` on the reply)
+             */
+            n: number;
+            /**
+             * Name
+             * @example Monthly sales
+             */
+            name: string;
+            schedule: components["schemas"]["Schedule"];
+        };
+        /** WatchList */
+        WatchList: {
+            /** Watches */
+            watches: components["schemas"]["Watch"][];
+        };
+        /**
          * WorkspaceChoice
          * @description One of your workspaces, for the switcher.
          */
@@ -2561,7 +3500,7 @@ export interface operations {
     audit_log_admin_audit_get: {
         parameters: {
             query?: {
-                action?: ("ask" | "rerun" | "signup" | "login" | "login_failed" | "logout" | "llm_key_saved" | "llm_key_deleted" | "llm_key_refused" | "connection_saved" | "connection_tested" | "connection_refused" | "connection_deleted" | "onboarding_started" | "dictionary_edited" | "table_access_changed" | "row_scope_changed" | "member_added" | "role_changed" | "member_removed" | "workspace_switched") | null;
+                action?: ("ask" | "rerun" | "signup" | "login" | "login_failed" | "logout" | "llm_key_saved" | "llm_key_deleted" | "llm_key_refused" | "connection_saved" | "connection_tested" | "connection_refused" | "connection_deleted" | "onboarding_started" | "dictionary_edited" | "table_access_changed" | "row_scope_changed" | "member_added" | "role_changed" | "member_removed" | "workspace_switched" | "watch_saved" | "watch_deleted" | "watch_ran" | "email_checked" | "feedback_given" | "example_approved" | "feedback_dismissed" | "example_removed") | null;
                 outcome?: string | null;
                 email?: string | null;
                 /** @description Find in questions and SQL */
@@ -2613,6 +3552,383 @@ export interface operations {
                 };
             };
             /** @description The audit log isn't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    learned_examples_admin_examples_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExampleList"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not an admin (the review routes) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such turn, rating or example (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A 👎 can't become an example */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Feedback isn't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    remove_example_admin_examples__example_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                example_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not an admin (the review routes) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such turn, rating or example (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A 👎 can't become an example */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Feedback isn't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    review_queue_admin_feedback_get: {
+        parameters: {
+            query?: {
+                rating?: ("good" | "wrong") | null;
+                status?: ("new" | "approved" | "dismissed") | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedbackPage"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not an admin (the review routes) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such turn, rating or example (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A 👎 can't become an example */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Feedback isn't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    approve_admin_feedback__feedback_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedback_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LearnedExample"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not an admin (the review routes) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such turn, rating or example (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A 👎 can't become an example */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Feedback isn't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    dismiss_admin_feedback__feedback_id__dismiss_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedback_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Feedback"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not an admin (the review routes) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such turn, rating or example (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A 👎 can't become an example */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Feedback isn't available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2719,7 +4035,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Already a member */
+            /** @description Already a member, or (when this server sends email) not verified */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3136,6 +4452,57 @@ export interface operations {
             };
         };
     };
+    ask_change_stream_ask_change_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeAskRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Invalid question or periods */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many questions: wait Retry-After seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     ask_stream_ask_stream_post: {
         parameters: {
             query?: never;
@@ -3183,6 +4550,230 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    email_status_auth_email_check_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailCheckStatus"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Email isn't set up on this server */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A link that doesn't work */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many links asked for this hour */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The email couldn't be sent */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The email check isn't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    send_link_auth_email_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Email isn't set up on this server */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A link that doesn't work */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many links asked for this hour */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The email couldn't be sent */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The email check isn't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    confirm_auth_email_check_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmailCheckConfirm"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailCheckStatus"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Email isn't set up on this server */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A link that doesn't work */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many links asked for this hour */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The email couldn't be sent */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The email check isn't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };
@@ -3451,6 +5042,84 @@ export interface operations {
             };
             /** @description Not logged in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    plan_board_boards_plan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardPlanResponse"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No table of this database is yours to use */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Your own database needs your own LLM key */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An empty or too long request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many questions: wait Retry-After */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The LLM failed */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4374,6 +6043,238 @@ export interface operations {
             };
         };
     };
+    my_ratings_conversations__conversation_id__feedback_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyRatings"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not an admin (the review routes) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such turn, rating or example (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A 👎 can't become an example */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Feedback isn't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    rate_turn_conversations__conversation_id__turns__n__feedback_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+                n: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeedbackBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyRating"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not an admin (the review routes) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such turn, rating or example (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A 👎 can't become an example */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Feedback isn't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    unrate_turn_conversations__conversation_id__turns__n__feedback_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+                n: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not an admin (the review routes) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such turn, rating or example (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A 👎 can't become an example */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Feedback isn't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     rerun_turn_conversations__conversation_id__turns__n__rerun_post: {
         parameters: {
             query?: never;
@@ -4478,6 +6379,226 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
+    get_inbox_inbox_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxList"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such watch, conversation or turn (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Already the most watches allowed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body, or an alert on no time series */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many re-runs: wait Retry-After seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Alerts aren't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_all_inbox_read_all_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such watch, conversation or turn (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Already the most watches allowed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body, or an alert on no time series */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many re-runs: wait Retry-After seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Alerts aren't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_item_inbox__item_id__read_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such watch, conversation or turn (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Already the most watches allowed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body, or an alert on no time series */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many re-runs: wait Retry-After seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Alerts aren't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };
@@ -4975,6 +7096,384 @@ export interface operations {
                 };
             };
             /** @description Permissions or the database aren't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_watches_watches_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchList"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such watch, conversation or turn (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Already the most watches allowed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body, or an alert on no time series */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many re-runs: wait Retry-After seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Alerts aren't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_watch_watches_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WatchCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Watch"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such watch, conversation or turn (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Already the most watches allowed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body, or an alert on no time series */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many re-runs: wait Retry-After seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Alerts aren't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_watch_watches__watch_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                watch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such watch, conversation or turn (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Already the most watches allowed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body, or an alert on no time series */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many re-runs: wait Retry-After seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Alerts aren't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    resume_watch_watches__watch_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                watch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Watch"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such watch, conversation or turn (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Already the most watches allowed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body, or an alert on no time series */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many re-runs: wait Retry-After seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Alerts aren't available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    run_watch_watches__watch_id__run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                watch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Watch"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such watch, conversation or turn (of yours) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Already the most watches allowed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An invalid body, or an alert on no time series */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many re-runs: wait Retry-After seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Alerts aren't available */
             503: {
                 headers: {
                     [name: string]: unknown;

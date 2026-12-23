@@ -4,7 +4,6 @@ These parts don't import deepeval or ragas, so they run in CI too (test_judges.p
 """
 
 import logging
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -16,7 +15,6 @@ from evals.quality import (
     Judged,
     QualityRun,
     RetrievalCase,
-    SummaryCapture,
     Verdict,
     answer_case,
     build_report,
@@ -63,13 +61,22 @@ def result(rows: list[list[object]], columns: tuple[str, ...] = ("n",)) -> Query
     )
 
 
-def reply(text: str, *, from_llm: bool, rows: list[list[object]] | None = None) -> AskResult:
+def reply(
+    text: str,
+    *,
+    from_llm: bool,
+    rows: list[list[object]] | None = None,
+    rejected: tuple[str, tuple[str, ...]] | None = None,
+) -> AskResult:
+    rejected_text, ungrounded = rejected if rejected else (None, ())
     return AskResult(
         question=ITEM.question,
         sql="SELECT count(*) AS n FROM customers LIMIT 1001",
         explanation="",
         result=result(rows if rows is not None else [[91]]),
-        answer=AnswerSummary(text=text, from_llm=from_llm),
+        answer=AnswerSummary(
+            text=text, from_llm=from_llm, rejected_text=rejected_text, ungrounded=ungrounded
+        ),
         confidence=HIGH,
     )
 
@@ -98,7 +105,7 @@ def no_sleep(_seconds: float) -> None:
 
 
 def test_shown_summary_is_judged_with_the_data_the_summarizer_saw() -> None:
-    case = answer_case(ITEM, outcome(), reply("There are 91 customers.", from_llm=True), None)
+    case = answer_case(ITEM, outcome(), reply("There are 91 customers.", from_llm=True))
     assert case.summary == "There are 91 customers." and case.from_llm and not case.skipped
     assert case.sql_match is True and case.ungrounded == []
     assert case.context == '{"columns": ["n"], "rows": [[91]]}\nAll 1 rows are shown.'
@@ -106,64 +113,54 @@ def test_shown_summary_is_judged_with_the_data_the_summarizer_saw() -> None:
 
 def test_the_context_has_only_the_rows_the_llm_was_shown() -> None:
     rows: list[list[object]] = [[i] for i in range(SUMMARY_ROWS + 5)]
-    case = answer_case(ITEM, outcome(), reply("x", from_llm=True, rows=rows), None)
+    case = answer_case(ITEM, outcome(), reply("x", from_llm=True, rows=rows))
     assert case.context is not None
     assert case.context.endswith(f"Showing the first {SUMMARY_ROWS} of {SUMMARY_ROWS + 5} rows.")
     assert f"[{SUMMARY_ROWS}]" not in case.context  # row number 21 was never sent
 
 
 def test_a_summary_grounding_rejected_is_judged_as_the_llm_wrote_it() -> None:
-    fallback = reply("n: 91", from_llm=False)
-    case = answer_case(ITEM, outcome(), fallback, ("There are 165 customers.", ["165"]))
+    fallback = reply("n: 91", from_llm=False, rejected=("There are 165 customers.", ("165",)))
+    case = answer_case(ITEM, outcome(), fallback)
     assert case.summary == "There are 165 customers." and not case.from_llm
     assert case.ungrounded == ["165"]
 
 
 def test_nothing_to_judge_is_skipped_with_the_reason() -> None:
     no_llm = answer_case(
-        ITEM, outcome(), reply("No data matched the question.", from_llm=False, rows=[]), None
+        ITEM, outcome(), reply("No data matched the question.", from_llm=False, rows=[])
     )
     assert no_llm.summary is None and "no LLM summary" in no_llm.skipped
     asked_back = ClarificationRequest(
         question=ITEM.question,
         clarification=Clarification(question="Which year?", options=["in 1997", "in 1998"]),
     )
-    case = answer_case(ITEM, outcome(passed=False, reason="asked back"), asked_back, None)
+    case = answer_case(ITEM, outcome(passed=False, reason="asked back"), asked_back)
     assert case.summary is None and case.skipped == "asked back" and case.sql_match is False
 
 
 def test_an_outage_is_not_scored_and_asked_again_later() -> None:
-    case = answer_case(ITEM, outcome(passed=False, scored=False, reason="429"), None, None)
+    case = answer_case(ITEM, outcome(passed=False, scored=False, reason="429"), None)
     assert case.sql_match is None and case.skipped == "429"
 
 
-@pytest.fixture
-def summaries() -> Iterator[SummaryCapture]:
-    capture = SummaryCapture.attach()
-    yield capture
-    logging.getLogger(SummaryCapture.LOGGER).removeHandler(capture)
-
-
-def test_capture_gets_the_sentence_the_real_summarizer_rejected(
-    summaries: SummaryCapture,
-) -> None:
+def test_the_real_summarizer_keeps_the_rejected_sentence_off_every_output() -> None:
     summary = summarize(
         FakeLLMProvider(["There are 165 customers."]), question="How many?", result=result([[91]])
     )
     assert not summary.from_llm  # the user saw the fallback...
-    assert summaries.rejected == ("There are 165 customers.", ["165"])  # ...the judge won't
+    assert summary.rejected_text == "There are 165 customers."  # ...the judge sees this
+    assert summary.ungrounded == ("165",)
+    assert "165" not in summary.model_dump_json() and "165" not in repr(summary)
 
 
-def test_collect_answers_asks_scores_and_saves_each_question(
-    summaries: SummaryCapture,
-) -> None:
+def test_collect_answers_asks_scores_and_saves_each_question() -> None:
     saved: list[AnswerCase] = []
     collect_answers(
         [ITEM],
         ask=lambda _item: reply("There are 91 customers.", from_llm=True),
         reference=lambda _item: result([[91]]),
         capture=AuditCapture(),
-        summaries=summaries,
         on_case=saved.append,
         retries=0,
         backoff_seconds=0,

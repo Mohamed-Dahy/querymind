@@ -4,7 +4,7 @@ A route asks for `pipeline: AnswersQuestions = Depends(get_pipeline)` instead of
 so the app creates the pipeline once at startup and tests can hand in a fake.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from typing import Annotated, Protocol
 from uuid import UUID
 
@@ -19,6 +19,7 @@ from querymind.auth.errors import ForbiddenError, NotAuthenticatedError
 from querymind.auth.tokens import AuthUser, TokenService
 from querymind.db.executor import QueryResult
 from querymind.llm import LLMProvider
+from querymind.llm.tracing import NoTracer, Tracer
 from querymind.llm.workspace import WorkspaceLLMs
 from querymind.safety.row_scope import RowScope
 from querymind.store.accounts import AccountStore
@@ -26,6 +27,7 @@ from querymind.store.audit import AuditStore
 from querymind.store.connections import ConnectionStore
 from querymind.store.conversations import ConversationStore, Owner
 from querymind.store.errors import AccountsUnavailableError, StoreUnavailableError
+from querymind.store.feedback import FeedbackStore
 from querymind.store.llm_keys import LLMKeyStore
 from querymind.store.members import MemberStore
 from querymind.store.row_scope import RowScopeStore
@@ -202,22 +204,65 @@ def get_limits(request: Request) -> RateLimits | None:
 
 
 def client_ip(request: Request) -> str:
-    """The caller's address, for per-IP limits. The socket's peer: in dev that's the Vite proxy
-    (127.0.0.1) for everyone. Behind a load balancer (Phase 6) this must read X-Forwarded-For, but
-    only as set by our own proxy: a client can write any value there."""
+    """The caller's address, for per-IP limits: `request.client`. In dev that's the Vite proxy
+    (127.0.0.1), the same for everyone.
+
+    Behind nginx (the prod image) it is already the real client: uvicorn's `--proxy-headers` puts
+    the address from X-Forwarded-For there, but only for a request from an address in
+    FORWARDED_ALLOW_IPS. A client can write any value in that header, so only our own proxy is
+    believed, and nginx sets it to the address it saw (never appends to what came in). With a load
+    balancer in front of nginx, nginx must first take the client from it (`set_real_ip_from`, on
+    the Phase 6 deploy checklist), or every caller shares the balancer's address (audit QM-36)."""
     return request.client.host if request.client else "unknown"
 
 
+def get_workspace_llms(request: Request) -> WorkspaceLLMs | None:
+    """What builds each workspace's own provider, or None (tests: every question on the
+    pipeline's own LLM)."""
+    llms: WorkspaceLLMs | None = request.app.state.workspace_llms
+    return llms
+
+
 def limit_questions(
-    user: CurrentUser, limits: Annotated[RateLimits | None, Depends(get_limits)]
-) -> None:
+    user: CurrentUser,
+    limits: Annotated[RateLimits | None, Depends(get_limits)],
+    llms: Annotated[WorkspaceLLMs | None, Depends(get_workspace_llms)],
+) -> Iterator[None]:
     """Room for one more question (5.6). After the login check: a 401 comes before a 429.
+
+    First a place among the questions running now (audit QM-13): per user, and for the whole
+    server, so slow questions can't take every worker thread from logins and the rest. It is
+    held until the response has ended (a stream: its last event, or the client leaving) and
+    given back however it ended. Then the per-minute, per-day and everyone limits; the total for
+    everyone counts only questions on our demo key (audit QM-07). Checked here, before the route,
+    so an over-limit stream is still a plain 429 and a refused question uses up none of the
+    user's own limits.
 
     Raises:
         RateLimitedError: over a limit (HTTP 429 with Retry-After).
     """
-    if limits is not None:
-        limits.check_question(user.user_id)
+    if limits is None:
+        yield
+        return
+    limits.start_question(user.user_id)
+    try:
+        limits.check_question(user.user_id, demo_key=_on_demo_key(llms, user))
+        yield
+    finally:
+        limits.end_question(user.user_id)
+
+
+def _on_demo_key(llms: WorkspaceLLMs | None, user: AuthUser) -> bool:
+    """Whether the demo key answers this user's questions: their workspace saved no key of its
+    own. Only whether a key is saved: decrypting it stays in the route, inside the `try` that
+    writes the question's audit line. A store that fails counts as the demo key (the stricter
+    limits), and the route then reports that failure with its audit line."""
+    if llms is None:
+        return True
+    try:
+        return not llms.has_own_key(user.workspace_id)
+    except StoreUnavailableError:
+        return True
 
 
 def limit_key_checks(
@@ -303,11 +348,17 @@ def get_llm_keys(request: Request) -> LLMKeyStore:
     return keys
 
 
-def get_workspace_llms(request: Request) -> WorkspaceLLMs | None:
-    """What builds each workspace's own provider, or None (tests: every question on the
-    pipeline's own LLM)."""
-    llms: WorkspaceLLMs | None = request.app.state.workspace_llms
-    return llms
+def get_feedback_store(request: Request) -> FeedbackStore | None:
+    """The feedback store (9.5), or None (tests, a server without app storage): questions then
+    get the YAML examples only."""
+    feedback: FeedbackStore | None = getattr(request.app.state, "feedback", None)
+    return feedback
+
+
+def get_tracer(request: Request) -> Tracer:
+    """Starts each question's trace (9.1); NoTracer when tracing is off."""
+    tracer: Tracer = getattr(request.app.state, "tracer", None) or NoTracer()
+    return tracer
 
 
 def limit_member_adds(

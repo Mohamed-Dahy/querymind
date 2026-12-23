@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Loader2 } from 'lucide-react'
+import { Loader2, TriangleAlert } from 'lucide-react'
 import { useId, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
@@ -151,8 +151,9 @@ function MemberRow({
       )
       if (you && session) {
         // No longer an admin: this page and the admin tabs close. The API already reads the new
-        // role; the session follows it now instead of at the next check.
-        updateUser({ ...session.user, role: changed.role })
+        // role; the session follows it now instead of at the next check. With the token this page
+        // was drawn with: after a switch meanwhile, the change belongs to the old workspace.
+        updateUser({ ...session.user, role: changed.role }, session.accessToken)
         toast.success(`You are ${ROLE_LABEL[changed.role].toLowerCase()} in this workspace now.`)
         void navigate('/settings/key')
         return
@@ -186,6 +187,16 @@ function MemberRow({
             <span className="sr-only">Rows: </span>
             {scope} · joined{' '}
             <time dateTime={member.added_at}>{JOINED.format(new Date(member.added_at))}</time>
+            {/* Audit QM-06: nobody proved they own this address (see "Add a member"). */}
+            {!member.email_checked && (
+              <>
+                {' · '}
+                <span className="inline-flex items-center gap-1">
+                  <TriangleAlert aria-hidden="true" className="size-3.5 text-warn" />
+                  email not verified
+                </span>
+              </>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -296,6 +307,10 @@ function MemberRow({
 /**
  * Add someone who has signed up, by email, with a role. There are no invitations (5.12): someone
  * without an account is told to sign up first. Failed tries count towards a limit, like a login's.
+ *
+ * Sign-up doesn't prove an address (audit QM-06). On a server that sends email, the API refuses an
+ * unverified one (`email_not_verified`, shown next to the field). Without email it adds them, and
+ * the toast warns: the admin must make sure the address is the right person's.
  */
 function AddMember() {
   const queryClient = useQueryClient()
@@ -317,7 +332,13 @@ function AddMember() {
       queryClient.setQueryData<MemberInfo[]>(MEMBERS_QUERY, (all) => [...(all ?? []), added])
       form.reset()
       setRole('viewer')
-      toast.success(`${added.email} added as ${ROLE_LABEL[added.role].toLowerCase()}.`)
+      const as = `${added.email} added as ${ROLE_LABEL[added.role].toLowerCase()}.`
+      if (added.email_checked) toast.success(as)
+      else {
+        toast.warning(
+          `${as} Their email isn't verified: make sure it belongs to the person you meant.`,
+        )
+      }
     } catch (caught) {
       const failure = asApiError(caught)
       setError(failure)
@@ -342,7 +363,7 @@ function AddMember() {
         </h3>
         <p className="mt-1 text-sm text-fg-muted">
           Someone who has signed up to QueryMind: they then find this workspace in their account
-          menu.
+          menu. If this server sends email, they must have verified their address first.
         </p>
       </div>
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
@@ -361,7 +382,10 @@ function AddMember() {
             spellCheck={false}
             placeholder="ana@example.com"
             aria-invalid={
-              error?.code === 'account_not_found' || error?.code === 'already_member' || undefined
+              error?.code === 'account_not_found' ||
+              error?.code === 'already_member' ||
+              error?.code === 'email_not_verified' ||
+              undefined
             }
             aria-describedby={error ? ids.error : undefined}
             className={FIELD}

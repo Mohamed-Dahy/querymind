@@ -14,6 +14,7 @@ from querymind.api.main import create_app
 from querymind.api.routes import ask_stream
 from querymind.api.schemas import AskRequest, FinalEvent
 from querymind.llm import LLMProvider, LLMProviderError
+from querymind.llm.tracing import NoTracer
 from querymind.store.conversations import Owner
 from querymind.store.errors import ConversationNotFoundError, StoreUnavailableError
 from tests.auth_helpers import TEST_OWNER, TEST_USER, signed_in
@@ -107,7 +108,9 @@ def test_post_ask_saves_the_turn() -> None:
     assert saved["question"] == "How many customers are there?"
     assert saved["kind"] == "answer"
     assert saved["sql"] == body["sql"]
-    assert saved["reply"] == body
+    # The reply says which turn it was saved as (8.1); the saved copy has its own `n` instead.
+    assert body["turn"] == 1
+    assert saved["reply"] == {**body, "turn": None}
     assert list(saved["trace"]) == []  # no steps to keep on this path
 
 
@@ -118,7 +121,8 @@ def test_the_stream_saves_the_turn_with_its_steps() -> None:
         events = stream_events(api.post("/ask/stream", json={"question": "q"}))
 
     [saved] = store.saved
-    assert saved["reply"] == events[-1]["reply"]
+    assert events[-1]["reply"]["turn"] == 1
+    assert saved["reply"] == {**events[-1]["reply"], "turn": None}
     assert [event["type"] for event in saved["trace"]] == ["step", "sql"]
     assert saved["trace"][1]["sql"] == "SELECT 1"
 
@@ -137,6 +141,8 @@ def test_the_stream_has_saved_before_it_sends_the_answer() -> None:
         None,
         None,  # table access: none (every table)
         None,  # row scopes: none (every row)
+        NoTracer(),  # 9.1: tracing off
+        None,  # 9.5: no feedback store (YAML examples only)
     )
 
     for event in events:
@@ -204,6 +210,8 @@ def test_a_stopped_run_isnt_saved() -> None:
         None,
         None,  # table access: none (every table)
         None,  # row scopes: none (every row)
+        NoTracer(),  # 9.1: tracing off
+        None,  # 9.5: no feedback store (YAML examples only)
     )
 
     next(events)

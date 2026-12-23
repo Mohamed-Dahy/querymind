@@ -21,6 +21,11 @@ models:
     output: 4.00
     source: https://console.groq.com/docs/models
     note: a preview model on Groq ("should not be used in production")
+  gemini / gemini-3.5-flash:
+    input: 1.50
+    output: 9.00
+    source: https://ai.google.dev/gemini-api/docs/generate-content/whats-new-gemini-3.6
+    note: checked 2026-12-03 (9.3); the 3.6 Flash page gives 3.5 Flash's price next to its own
   gemini / gemini-3.5-flash-lite:
     input: 0.30
     output: 2.50

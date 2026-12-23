@@ -46,6 +46,8 @@ USAGE_JSON = {
     "input_tokens": 1200,
     "output_tokens": 300,
     "cost_usd": 0.00018,
+    "route": None,  # 9.3: no routing
+    "small_model": None,
 }
 
 RESULT = AskResult(
@@ -127,6 +129,18 @@ def test_ask_returns_answer_sql_and_rows() -> None:
         "sql_attempts": 1,
         "duration_ms": None,
         "usage": USAGE_JSON,  # 5.8b: which model, whose key, tokens, cost
+        # 7.1: the server's chart choice (one number: none, and why).
+        "chart": {
+            "kind": "none",
+            "x": None,
+            "series": [],
+            "stack": None,
+            "reason": "One row: the number says it all.",
+        },
+        "change": None,  # 7.2: only a "Why did it change?" answer has a breakdown
+        "turn": None,  # 8.1: no history store in this app, so the turn wasn't saved
+        "trace_url": None,  # 9.1: tracing is off (no Langfuse keys)
+        "cache": None,  # 9.2: written for this question, not reused
     }
     assert pipeline.questions == ["How many customers are there?"]  # whitespace stripped
 
@@ -269,6 +283,25 @@ def test_unexpected_errors_never_leak_details(caplog: pytest.LogCaptureFixture) 
     assert "unhandled error" in caplog.text  # ...but the server log has it, for debugging
 
 
+def test_an_unknown_route_has_the_same_error_shape() -> None:
+    # Audit QM-18: Starlette's own 404 used to be FastAPI's {"detail": "Not Found"}.
+    with client_for(FakePipeline()) as client:
+        response = client.get("/no-such-route")
+    assert response.status_code == 404
+    assert response.json() == {"error": "not_found", "message": "There is no such API route."}
+
+
+def test_a_wrong_method_has_the_same_error_shape_and_says_what_is_allowed() -> None:
+    with client_for(FakePipeline()) as client:
+        response = client.delete("/health")
+    assert response.status_code == 405
+    assert response.json() == {
+        "error": "method_not_allowed",
+        "message": "This route doesn't take that method.",
+    }
+    assert response.headers["allow"] == "GET"  # the exception's header is kept
+
+
 def test_openapi_docs_describe_the_endpoints() -> None:
     with client_for(FakePipeline()) as client:
         spec = client.get("/openapi.json").json()
@@ -276,6 +309,32 @@ def test_openapi_docs_describe_the_endpoints() -> None:
     assert docs_page.status_code == 200
     assert {"/ask", "/ask/stream", "/health", "/conversations"} <= set(spec["paths"])
     assert set(spec["paths"]["/ask"]["post"]["responses"]) >= {"200", "422", "502", "504"}
+
+
+DOCS_PATHS = ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"]
+
+
+def test_with_docs_off_the_api_map_is_gone_and_the_api_still_works() -> None:
+    # Audit QM-C1: what APP_ENV=prod does at startup. A public server shouldn't hand out a
+    # map of every route; an unknown path's 404 is all anyone gets.
+    app = signed_in(create_app(pipeline=FakePipeline(), show_docs=False))
+    with TestClient(app) as client:
+        replies = [client.get(path) for path in DOCS_PATHS]
+        health = client.get("/health").status_code
+    statuses = [reply.status_code for reply in replies]
+    bodies = [reply.json() for reply in replies]
+
+    assert statuses == [404, 404, 404, 404]
+    assert {body["error"] for body in bodies} == {"not_found"}
+    assert health == 200
+    assert "/ask" in app.openapi()["paths"]  # export_openapi.py still builds the schema
+
+
+def test_docs_are_on_by_default() -> None:
+    with client_for(FakePipeline()) as client:
+        statuses = [client.get(path).status_code for path in DOCS_PATHS]
+
+    assert statuses == [200, 200, 200, 200]
 
 
 def test_json_log_lines_include_extra_fields() -> None:
@@ -306,6 +365,7 @@ def test_a_clarifying_question_is_a_200_with_its_options() -> None:
         "clarifying_question": "Best by what?",
         "options": ["by total revenue", "by number of orders"],
         "usage": USAGE_JSON,  # asking back cost LLM calls too
+        "trace_url": None,
     }
 
 
@@ -321,6 +381,7 @@ def test_a_refusal_is_a_200_with_its_message() -> None:
         "question": "Delete all orders",
         "message": "I can only read data.",
         "usage": USAGE_JSON,
+        "trace_url": None,
     }
 
 

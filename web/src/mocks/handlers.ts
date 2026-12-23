@@ -14,15 +14,18 @@ import {
 } from './conversations'
 
 import type { LoginRequest, SignupRequest } from '@/api/auth'
-import type { AskReply, AskRequest } from '@/api/client'
+import type { BoardRequest } from '@/api/boards'
+import type { AskReply, AskRequest, AskResponse } from '@/api/client'
 import type { TokenResponse } from '@/api/session'
 import type { ConversationUpdate } from '@/api/conversations'
+import type { WatchCreate } from '@/api/watches'
+import type { Rating, ReviewFilter } from '@/api/feedback'
 import type { Catalog } from '@/api/explorer'
 import type { MemberInfo, Role } from '@/api/members'
 import type { RestrictedRole } from '@/api/permissions'
 import type { DictionaryEdit } from '@/api/onboarding'
 import type { SaveConnectionRequest, SaveLLMKeyRequest } from '@/api/settings'
-import type { StreamEvent, TraceEvent } from '@/api/stream'
+import type { ChangeAskRequest, StreamEvent, TraceEvent } from '@/api/stream'
 import {
   answer,
   answerStream,
@@ -49,6 +52,29 @@ import {
   type MockErrorCode,
 } from './fixtures'
 import { mockAuditPage } from './audit'
+import {
+  approveMockFeedback,
+  dismissMockFeedback,
+  mockExamples,
+  mockRatings,
+  mockReviewQueue,
+  rateMockTurn,
+  removeMockExample,
+  unrateMockTurn,
+} from './feedback'
+import {
+  addMockWatch,
+  confirmMockEmail,
+  getMockInbox,
+  mockEmailStatus,
+  listMockWatches,
+  readMockItems,
+  removeMockWatch,
+  resumeMockWatch,
+  runMockWatch,
+} from './watches'
+import { MOCK_BOARD } from './boards'
+import { changeAnswer } from './change'
 import { isLimitName, LIMIT_PREFIX, limitError } from './limits'
 import { CONTACTS, contactsAnswer } from './masking'
 import {
@@ -92,6 +118,7 @@ import {
   saveMockKey,
   testMockConnection,
   TOO_MANY_TRIES_KEY,
+  withoutAddress,
 } from './settings'
 
 // The paths the browser calls. MSW answers before Vite's proxy, so the /api prefix is still there.
@@ -154,10 +181,15 @@ const PER_MONTH = /\bper month\b|\bmonthly\b/i
 const ONE_NUMBER = /^how many customers\b/i
 // U2's repair loop. "in each": "How many orders did each country place?" stays a plain answer.
 const NEEDS_REPAIR = /\bin each country\b/i
-// Mock mode only: "stream: broken" makes the stream fail at once, so the UI falls back to POST /ask.
+// Mock mode only: "stream: broken" answers like a proxy that can't hand the stream on (a 502 without
+// our body), so the UI falls back to POST /ask: the one case it may (audit QM-28).
 const BROKEN_STREAM = /\bstream:\s*broken\b/i
 // Mock mode only: "stream: stuck" sends a few steps and then waits forever, to try the Stop button.
 const STUCK_STREAM = /\bstream:\s*stuck\b/i
+// Mock mode only (U7.9a): "cached: …" answers like an answer-cache hit (9.2); "routed: …" like an
+// answer the demo key routed to the small model (9.3), with a trace link (9.1).
+const CACHED = /^cached:/i
+const ROUTED = /^routed:/i
 
 /**
  * A recorded reply and its events that fit the question, so mock mode feels like the real API: a
@@ -182,6 +214,8 @@ function recordedFor(request: AskRequest): { reply: AskReply; events: TraceEvent
     reply: { ...recorded, question, conversation_id },
     events,
   })
+  if (CACHED.test(question)) return fitted(cachedAnswer(), singleStream)
+  if (ROUTED.test(question)) return fitted(routedAnswer(), answerStream)
   if (CHANGES_DATA.test(question)) return fitted(refusal, refusalStream)
   if (AMBIGUOUS.test(question)) return fitted(clarification, clarificationStream)
   if (PER_MONTH.test(question)) return fitted(monthly, monthlyStream)
@@ -189,6 +223,31 @@ function recordedFor(request: AskRequest): { reply: AskReply; events: TraceEvent
   if (ONE_NUMBER.test(question)) return fitted(single, singleStream)
   if (CONTACTS.test(question)) return fitted(contactsAnswer(), answerStream)
   return fitted(answer, answerStream)
+}
+
+/** A cache hit (9.2): the recorded one-number answer, its SQL reused, no LLM call, $0. */
+function cachedAnswer(): AskResponse {
+  return {
+    ...single,
+    answer_from_llm: false,
+    cache: { similarity: 0.97, saved_usd: 0.0006 },
+    usage: single.usage && {
+      ...single.usage,
+      llm_calls: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      cost_usd: 0,
+    },
+  }
+}
+
+/** An answer the demo key routed (9.3), with its trace (9.1). */
+function routedAnswer(): AskResponse {
+  return {
+    ...answer,
+    usage: answer.usage && { ...answer.usage, route: 'easy', small_model: 'openai/gpt-oss-20b' },
+    trace_url: 'https://cloud.langfuse.com/project/demo/traces/0123abcd',
+  }
 }
 
 /** The reply as the real API would send it to this user (U7.2: limited rows say which). */
@@ -318,7 +377,7 @@ export const handlers = [
       const { message } = errors[refused]
       return streamOf([{ type: 'error', error: { error: refused, message } }])
     }
-    if (BROKEN_STREAM.test(body.question)) return HttpResponse.error()
+    if (BROKEN_STREAM.test(body.question)) return new HttpResponse(null, { status: 502 })
     if (STUCK_STREAM.test(body.question)) return streamOf(answerStream.slice(0, 5), { stuck: true })
     // A limit refuses before the stream starts: a plain 429, as the real API sends.
     const limit = LIMIT_PREFIX.exec(body.question)?.[1]?.toLowerCase()
@@ -327,6 +386,20 @@ export const handlers = [
     if (code === 'rate_limited') return limitError('questions_minute')
     if (code && code in errors) return errorStream(code as MockErrorCode)
     return replyStream(body)
+  }),
+  // 7.3: a dashboard from one sentence. A limit refuses it like a question ("limit: …").
+  http.post('/api/boards/plan', async ({ request }) => {
+    const body = (await request.json()) as BoardRequest
+    const limit = LIMIT_PREFIX.exec(body.request)?.[1]?.toLowerCase()
+    if (isLimitName(limit)) return limitError(limit)
+    return HttpResponse.json(MOCK_BOARD)
+  }),
+  // 7.2: "Why did it change?" Its own route, like the real API; a hand-written breakdown.
+  http.post(`${ASK_URL}/change/stream`, async ({ request }) => {
+    const body = (await request.json()) as ChangeAskRequest
+    const reply = changeAnswer(body)
+    recordTurn(reply, answerStream, null)
+    return streamOf([...answerStream, { type: 'final', reply }])
   }),
   http.post(ASK_URL, async ({ request }) => {
     const body = (await request.json()) as AskRequest
@@ -402,6 +475,91 @@ export const handlers = [
     removeSavedQuestion(String(params['id']))
     return new HttpResponse(null, { status: 204 })
   }),
+  // Watches and the alerts inbox (U7.8): mocks/watches.ts.
+  http.get('/api/watches', () => HttpResponse.json({ watches: listMockWatches() })),
+  http.post('/api/watches', async ({ request }) => {
+    const watch = addMockWatch((await request.json()) as WatchCreate)
+    return watch ? HttpResponse.json(watch, { status: 201 }) : apiError('watch_limit')
+  }),
+  http.delete('/api/watches/:id', ({ params }) => {
+    removeMockWatch(String(params['id']))
+    return new HttpResponse(null, { status: 204 })
+  }),
+  http.post('/api/watches/:id/run', ({ params }) => {
+    const watch = runMockWatch(String(params['id']))
+    return watch ? HttpResponse.json(watch) : apiError('watch_not_found')
+  }),
+  http.post('/api/watches/:id/resume', ({ params }) => {
+    const watch = resumeMockWatch(String(params['id']))
+    return watch ? HttpResponse.json(watch) : apiError('watch_not_found')
+  }),
+  http.get('/api/inbox', () => HttpResponse.json(getMockInbox())),
+  http.post('/api/inbox/read-all', () => {
+    readMockItems(null)
+    return new HttpResponse(null, { status: 204 })
+  }),
+  http.post('/api/inbox/:id/read', ({ params }) => {
+    readMockItems(String(params['id']))
+    return new HttpResponse(null, { status: 204 })
+  }),
+  // 👍/👎 and the admins' review (U7.9b, 9.5): mocks/feedback.ts.
+  http.get('/api/conversations/:id/feedback', ({ params }) =>
+    HttpResponse.json({ ratings: mockRatings(String(params['id'])) }),
+  ),
+  http.put('/api/conversations/:id/turns/:n/feedback', async ({ params, request }) => {
+    const { rating, comment } = (await request.json()) as {
+      rating: Rating
+      comment?: string | null
+    }
+    return HttpResponse.json(
+      rateMockTurn(String(params['id']), Number(params['n']), rating, comment ?? null),
+    )
+  }),
+  http.delete('/api/conversations/:id/turns/:n/feedback', ({ params }) => {
+    unrateMockTurn(String(params['id']), Number(params['n']))
+    return new HttpResponse(null, { status: 204 })
+  }),
+  http.get('/api/admin/feedback', ({ request }) => {
+    if (currentMockUser().role !== 'admin') return apiError('forbidden')
+    const query = new URL(request.url).searchParams
+    const status = query.get('status')
+    const filter: ReviewFilter =
+      status === 'approved' || status === 'dismissed'
+        ? status
+        : query.get('rating') === 'wrong'
+          ? 'wrong'
+          : 'good'
+    return HttpResponse.json({ items: mockReviewQueue(filter) })
+  }),
+  http.post('/api/admin/feedback/:id/approve', ({ params }) => {
+    if (currentMockUser().role !== 'admin') return apiError('forbidden')
+    const example = approveMockFeedback(String(params['id']))
+    if (example === undefined) return apiError('feedback_not_found')
+    return example ? HttpResponse.json(example) : apiError('feedback_not_approvable')
+  }),
+  http.post('/api/admin/feedback/:id/dismiss', ({ params }) => {
+    if (currentMockUser().role !== 'admin') return apiError('forbidden')
+    const item = dismissMockFeedback(String(params['id']))
+    return item ? HttpResponse.json(item) : apiError('feedback_not_found')
+  }),
+  http.get('/api/admin/examples', () =>
+    currentMockUser().role === 'admin'
+      ? HttpResponse.json({ examples: mockExamples() })
+      : apiError('forbidden'),
+  ),
+  http.delete('/api/admin/examples/:id', ({ params }) => {
+    if (currentMockUser().role !== 'admin') return apiError('forbidden')
+    removeMockExample(String(params['id']))
+    return new HttpResponse(null, { status: 204 })
+  }),
+  // The email check (8.3): the mock "sends" MOCK_CHECK_TOKEN's link.
+  http.get('/api/auth/email-check', () => HttpResponse.json(mockEmailStatus())),
+  http.post('/api/auth/email-check', () => new HttpResponse(null, { status: 204 })),
+  http.post('/api/auth/email-check/confirm', async ({ request }) => {
+    const { token } = (await request.json()) as { token: string }
+    const status = confirmMockEmail(token)
+    return status ? HttpResponse.json(status) : apiError('email_check_invalid')
+  }),
   // The audit log (U7.4): admins only, filtered and paged like the real store.
   http.get('/api/admin/audit', ({ request }) =>
     currentMockUser().role === 'admin'
@@ -428,8 +586,12 @@ export const handlers = [
     deleteMockKey()
     return new HttpResponse(null, { status: 204 })
   }),
-  // Settings: the workspace's own databases (U7.1b part 2). Every member may list them.
-  http.get(CONNECTIONS_URL, () => HttpResponse.json(loadMockConnections())),
+  // Settings: the workspace's own databases (U7.1b part 2). Every member may list them; only
+  // admins see where each one is and its login (audit QM-08).
+  http.get(CONNECTIONS_URL, () => {
+    const all = loadMockConnections()
+    return HttpResponse.json(currentMockUser().role === 'admin' ? all : all.map(withoutAddress))
+  }),
   http.post(CONNECTIONS_URL, async ({ request }) => {
     if (currentMockUser().role !== 'admin') return apiError('forbidden')
     const body = (await request.json()) as SaveConnectionRequest
@@ -553,6 +715,7 @@ const MEMBER_STATUS = {
   account_not_found: 404,
   member_not_found: 404,
   already_member: 409,
+  email_not_verified: 409,
   last_admin: 409,
   rate_limited: 429,
 } as const

@@ -24,9 +24,11 @@ from pydantic import BaseModel, SecretStr
 
 from querymind.agent.pipeline import Pipeline
 from querymind.agent.schemas import AnswerSource, Turn
+from querymind.cache.answer_cache import AnswerCache
 from querymind.config import Settings
 from querymind.db.connection import AppConnect, connect_app
 from querymind.db.remote import connect_remote
+from querymind.db.schema import SCHEMA_READ_TIMEOUT_SECONDS
 from querymind.llm import LLMProvider, LLMProviderError
 from querymind.secrets.errors import SecretUnreadableError
 from querymind.semantic.dictionary import DataDictionary
@@ -66,6 +68,9 @@ def database_settings(settings: Settings) -> Settings:
             "semantic_layer_paths": [],
             "schema_retrieval": "auto",
             "retrieval_mode": "keyword",
+            # 9.4: warn only. Planner units depend on each database's size and statistics, and a
+            # refusal would spend the workspace's key on repairs of a query that may be fine.
+            "query_cost_max": None,
         }
     )
 
@@ -92,6 +97,7 @@ class PipelineRegistry:
         build: BuildPipeline | None = None,
         dictionaries: OnboardingStore | None = None,
         app_connect: AppConnect = connect_app,
+        answer_cache: AnswerCache | None = None,
     ) -> None:
         self.demo = demo
         self._connections = connections
@@ -100,6 +106,7 @@ class PipelineRegistry:
         self._history_loader = history_loader
         self._dictionaries = dictionaries
         self._app_connect = app_connect  # the app database: a saved database's index (5.10b)
+        self._answer_cache = answer_cache  # 9.2: each database's own part of it
         self._build: BuildPipeline = build or self._new_pipeline
         # connection id → (what it was built with: secret id, dictionary version; the pipeline)
         self._cache: OrderedDict[UUID, tuple[tuple[UUID, int], Pipeline]] = OrderedDict()
@@ -164,8 +171,16 @@ class PipelineRegistry:
         spec = record.spec()
 
         def connect(_settings: Settings) -> psycopg.Connection:
-            # connect_remote: the SSRF guard at every connect, READ ONLY transactions.
-            return connect_remote(spec, password, allow_private=self._allow_private)
+            # connect_remote: the SSRF guard at every connect, READ ONLY transactions, and no
+            # round trip longer than the longest statement timeout this pipeline sets (QM-12).
+            return connect_remote(
+                spec,
+                password,
+                allow_private=self._allow_private,
+                statement_timeout_s=max(
+                    self._settings.query_timeout_seconds, SCHEMA_READ_TIMEOUT_SECONDS
+                ),
+            )
 
         return Pipeline(
             llm=NoOwnLLM(),
@@ -178,4 +193,7 @@ class PipelineRegistry:
             ),
             dictionary=dictionary,
             saved_index=SavedDatabaseIndex(record.id, self._app_connect),  # 5.10b: app database
+            # 9.2: this database's own cache; no embeddings here, so the same wording only.
+            answer_cache=self._answer_cache,
+            cache_connection=record.id,
         )

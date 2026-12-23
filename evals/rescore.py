@@ -28,7 +28,7 @@ import psycopg
 
 from evals.compare import bird_ex, compare_results
 from evals.report import Outcome, SavedReport, load_report, summarize_outcomes, write_reports
-from querymind.config import ConfigError, Settings, get_settings
+from querymind.config import MAX_RESULT_BYTES_CEILING, ConfigError, Settings, get_settings
 from querymind.db.connection import connect_readonly
 from querymind.db.errors import DatabaseUnavailableError, QueryError
 from querymind.db.executor import QueryResult, execute_query
@@ -67,7 +67,12 @@ def rescore_outcome(
 
     def run(sql: str) -> QueryResult:
         query = validate_sql(sql, allowed_tables=tables, max_rows=settings.max_rows)
-        return execute_query(conn, query, timeout_seconds=settings.query_timeout_seconds)
+        return execute_query(
+            conn,
+            query,
+            timeout_seconds=settings.query_timeout_seconds,
+            max_bytes=MAX_RESULT_BYTES_CEILING,  # the harness's own run, not the API (QM-01)
+        )
 
     assert outcome.sql is not None  # only answered questions get here
     try:

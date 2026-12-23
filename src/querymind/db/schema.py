@@ -37,6 +37,22 @@ SCHEMA_TOKEN_BUDGET = 4000
 MAX_SAMPLE_CHARS = 40
 # Column types whose values are never sampled: raw bytes mean nothing to the LLM (photos).
 BINARY_TYPES = frozenset({"bytea"})
+# Audit QM-01b: a sample value is cut by Postgres, before it is sent, so a 100 MB text cell is
+# never read whole. Only these small fixed-size types come back as they are (numbers stay
+# numbers in the prompt); every other column is read as `left(column::text, SAMPLE_READ_CHARS)`.
+# information_schema names, not _SHORT_TYPES. `numeric` has no fixed size (up to ~150 kB): see
+# sample_column.
+FIXED_SIZE_TYPES = frozenset(
+    {
+        "smallint", "integer", "bigint", "real", "double precision", "money",
+        "boolean", "date", "time without time zone", "time with time zone",
+        "timestamp without time zone", "timestamp with time zone", "interval",
+        "uuid", "inet", "cidr", "macaddr",
+    }
+)  # fmt: skip
+# More than MAX_SAMPLE_CHARS: _format_value joins runs of spaces before it cuts, and must still
+# see that a value is too long, so it adds "...".
+SAMPLE_READ_CHARS = 4 * MAX_SAMPLE_CHARS
 
 # information_schema type names → shorter names the LLM knows just as well (fewer tokens).
 _SHORT_TYPES = {
@@ -284,13 +300,11 @@ def _read_samples(
 ) -> tuple[tuple[SampleValue, ...], ...]:
     """First `limit` rows of the table (by primary key, so the output is stable).
 
-    Binary columns are replaced by NULL in the query itself, so their bytes are never read.
-    Table and column names go through sql.Identifier: they are quoted safely, never pasted
-    into the SQL as raw text.
+    Binary columns are replaced by NULL in the query itself, so their bytes are never read, and
+    other columns of any size are cut there (sample_column). Table and column names go through
+    sql.Identifier: they are quoted safely, never pasted into the SQL as raw text.
     """
-    select_list = sql.SQL(", ").join(
-        sql.SQL("NULL") if column.is_binary else sql.Identifier(column.name) for column in columns
-    )
+    select_list = sql.SQL(", ").join(sample_column(column) for column in columns)
     query = sql.SQL("SELECT {} FROM {}").format(select_list, sql.Identifier(schema, table))
     if order_by:
         query += sql.SQL(" ORDER BY {}").format(
@@ -298,6 +312,21 @@ def _read_samples(
         )
     query += sql.SQL(" LIMIT {}").format(sql.Literal(limit))
     return tuple(tuple(_to_sample(value) for value in row) for row in conn.execute(query))
+
+
+def sample_column(column: Column) -> sql.Composable:
+    """How `_read_samples` reads one column: as it is, cut to text, or not at all (binary)."""
+    if column.is_binary:
+        return sql.SQL("NULL")
+    name = sql.Identifier(column.name)
+    if column.data_type in FIXED_SIZE_TYPES:
+        return name
+    if column.data_type == "numeric":
+        # Kept a number (12.50, not '12.50'); a giant one is sent as NULL instead.
+        return sql.SQL("CASE WHEN octet_length({}::text) <= {} THEN {} END").format(
+            name, sql.Literal(SAMPLE_READ_CHARS), name
+        )
+    return sql.SQL("left({}::text, {})").format(name, sql.Literal(SAMPLE_READ_CHARS))
 
 
 def _to_sample(value: object) -> SampleValue:
@@ -393,7 +422,8 @@ def _format_value(value: SampleValue) -> str:
 
 
 # Reading the schema (tables, keys, a few sample rows each) on a database we don't know (5.11).
-SCHEMA_READ_TIMEOUT = "30s"
+SCHEMA_READ_TIMEOUT_SECONDS = 30
+SCHEMA_READ_TIMEOUT = f"{SCHEMA_READ_TIMEOUT_SECONDS}s"
 
 
 def read_schema(conn: psycopg.Connection) -> SchemaInfo:

@@ -9,6 +9,7 @@ from querymind.config import Settings
 from querymind.db.connection import connect_readonly
 from querymind.db.schema import (
     RESERVED_WORDS,
+    SAMPLE_READ_CHARS,
     SCHEMA_TOKEN_BUDGET,
     ForeignKey,
     SchemaInfo,
@@ -105,6 +106,22 @@ def test_binary_columns_not_read(schema: SchemaInfo) -> None:
     photo = next(i for i, c in enumerate(employees.columns) if c.name == "photo")
     assert employees.columns[photo].is_binary
     assert all(row[photo] is None for row in employees.sample_rows)
+
+
+def test_sample_text_is_cut_by_postgres(schema: SchemaInfo) -> None:
+    # Audit QM-01b: employees.notes is longer than SAMPLE_READ_CHARS; numbers stay numbers.
+    for table in schema.tables:
+        for row in table.sample_rows:
+            assert all(len(v) <= SAMPLE_READ_CHARS for v in row if isinstance(v, str))
+    employees = get_table(schema, "employees")
+    notes = next(i for i, c in enumerate(employees.columns) if c.name == "notes")
+    assert any(len(str(row[notes])) == SAMPLE_READ_CHARS for row in employees.sample_rows)
+    assert isinstance(employees.sample_rows[0][0], int)
+    # numeric goes through a CASE (huge → NULL) and still arrives as a number.
+    track = get_table(schema, "track")
+    price = next(i for i, c in enumerate(track.columns) if c.name == "unit_price")
+    assert track.columns[price].data_type == "numeric"
+    assert all(isinstance(row[price], float) for row in track.sample_rows)
 
 
 def test_description_fits_token_budget(schema: SchemaInfo) -> None:

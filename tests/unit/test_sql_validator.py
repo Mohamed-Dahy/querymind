@@ -8,9 +8,12 @@ import logging
 
 import pytest
 import sqlglot
+from sqlglot import exp
 
+from querymind.safety.allowed_functions import ALLOWED_TYPES
 from querymind.safety.errors import UnsafeSqlError
 from querymind.safety.sql_validator import (
+    MAX_PAD_LENGTH,
     MAX_SQL_CHARS,
     ValidatedQuery,
     tables_read,
@@ -176,6 +179,11 @@ def test_too_long_rejected() -> None:
         "SELEC * FRM orders",  # sqlglot reads typos leniently, but it's still not a SELECT
         "dElEtE FrOm orders",  # mixed case changes nothing
         "/* harmless */ DELETE FROM orders",  # comment before the statement
+        # Audit A, task 4: statements that lock tables or run code.
+        "LOCK TABLE orders",
+        "LOCK orders IN ACCESS EXCLUSIVE MODE",
+        "CALL refresh_stats()",
+        "DO $$ BEGIN PERFORM pg_sleep(10); END $$",
     ],
 )
 def test_non_select_statements_rejected(sql: str) -> None:
@@ -199,6 +207,11 @@ def test_non_select_statements_rejected(sql: str) -> None:
         ("SELECT * INTO stolen FROM customers", "INTO"),  # creates a new table
         ("SELECT * FROM orders FOR UPDATE", "FOR UPDATE"),  # locks rows
         ("SELECT * FROM orders FOR SHARE", "FOR UPDATE / FOR SHARE"),
+        # Audit A, task 4: the weaker lock modes, and a lock inside a subquery.
+        ("SELECT * FROM orders FOR NO KEY UPDATE", "FOR UPDATE / FOR SHARE"),
+        ("SELECT * FROM orders FOR KEY SHARE", "FOR UPDATE / FOR SHARE"),
+        ("SELECT * FROM orders FOR SHARE NOWAIT", "FOR UPDATE / FOR SHARE"),
+        ("SELECT * FROM (SELECT * FROM orders FOR UPDATE SKIP LOCKED) AS o", "FOR UPDATE"),
     ],
 )
 def test_hidden_writes_and_locks_rejected(sql: str, found: str) -> None:
@@ -285,6 +298,138 @@ def test_schema_qualified_functions_rejected(sql: str, function: str) -> None:
     with pytest.raises(UnsafeSqlError, match="call functions without a schema") as info:
         validate(sql)
     assert info.value.reason.startswith(f"Function {function} ")
+
+
+# --- Check 5b: lpad / rpad lengths (audit QM-01, defence in depth) --------------------------
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT lpad(CAST(order_id AS TEXT), 8, '0') FROM orders",  # zero-padded codes
+        "SELECT rpad(company_name, 40) FROM customers",
+        f"SELECT lpad('', {MAX_PAD_LENGTH}, '-')",  # the limit itself
+    ],
+)
+def test_short_pads_pass(sql: str) -> None:
+    validate(sql)
+
+
+@pytest.mark.parametrize(
+    ("sql", "function"),
+    [
+        ("SELECT lpad('', 1000000000, 'x')", "lpad"),  # 1 GB from nothing
+        (f"SELECT rpad(company_name, {MAX_PAD_LENGTH + 1}) FROM customers", "rpad"),
+        ("SELECT * FROM orders WHERE ship_city = lpad('', 99999999, 'x')", "lpad"),  # in WHERE
+        ("SELECT lpad(lpad('', 5, 'x'), 50000, 'y')", "lpad"),  # the outer one, nested
+        # A length the validator can't know is refused, whatever it would come to.
+        ("SELECT lpad('', 5000 + 5000 + 1, 'x')", "lpad"),
+        ("SELECT lpad('', employee_id * 100000, 'x') FROM employees", "lpad"),
+        ("SELECT lpad('', CAST(1e9 AS INT), 'x')", "lpad"),
+        ("SELECT lpad('', '1000000000', 'x')", "lpad"),  # a string Postgres turns into a number
+        ("SELECT lpad('', 1e9, 'x')", "lpad"),
+        ("SELECT lpad('', -5, 'x')", "lpad"),
+        ("SELECT rpad('', (SELECT count(*) FROM orders) * 1000000)", "rpad"),
+    ],
+)
+def test_long_or_unknown_pads_rejected(sql: str, function: str) -> None:
+    assert_rejected(sql, f"{function} needs a length written as a whole number up to 10,000")
+
+
+# --- Check 5c: only everyday types; no TABLESAMPLE (audit QM-02) ----------------------------
+
+# Every allowed type, in the spellings an LLM writes. Each case is one value cast to one type.
+ALLOWED_CASTS = [
+    "int", "integer", "int4", "smallint", "int2", "bigint", "int8",
+    "numeric", "numeric(10, 2)", "decimal(5, 2)", "real", "float4", "float", "float8",
+    "double precision",
+    "text", "varchar", "varchar(20)", "character varying", "char(3)", "bpchar",
+    "date", "time", "timetz", "time with time zone", "timestamp", "timestamp(3)",
+    "timestamptz", "timestamp with time zone", "interval", "boolean", "bool",
+    "int[]", "text[]", "int[][]",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("type_name", ALLOWED_CASTS)
+def test_everyday_types_pass(type_name: str) -> None:
+    validate(f"SELECT freight::{type_name}, CAST(freight AS {type_name}) FROM orders")
+
+
+def test_every_allowed_type_has_a_passing_case() -> None:
+    # The list above reaches every member of ALLOWED_TYPES, so none is allowed untested.
+    reached = {
+        node.this
+        for type_name in ALLOWED_CASTS
+        for node in sqlglot.parse_one(f"SELECT x::{type_name}", read="postgres").find_all(
+            exp.DataType
+        )
+    }
+    assert reached == ALLOWED_TYPES
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM orders WHERE order_date >= DATE '1997-01-01'",  # typed literals
+        "SELECT * FROM orders WHERE order_date < TIMESTAMP '1998-01-01 00:00'",
+        "SELECT order_date + INTERVAL '7 days' FROM orders",
+    ],
+)
+def test_typed_literals_of_everyday_types_pass(sql: str) -> None:
+    validate(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # A reg* cast looks the name up in the system catalogs: an oracle for hidden tables.
+        "SELECT 'pg_authid'::regclass",
+        "SELECT 'zz_hidden_salaries'::regclass IS NOT NULL",
+        "SELECT CAST('pg_authid' AS regclass)",
+        "SELECT regclass 'pg_authid'",  # the typed-literal form
+        "SELECT g::oid::regrole FROM generate_series(1, 20000) AS g",  # lists roles
+        "SELECT 'public'::regnamespace",
+        "SELECT 'pg_sleep'::regproc",
+        "SELECT 'now()'::regprocedure",
+        "SELECT 'int4'::regtype",
+        "SELECT '+'::regoper",
+        "SELECT 'english'::regconfig",
+        "SELECT order_id::oid FROM orders",
+        # Spelled other ways, or hidden deeper.
+        "SELECT 'pg_authid'::\"regclass\"",
+        "SELECT 'pg_authid'::pg_catalog.regclass",
+        "SELECT order_id::text::regclass FROM orders",  # chained
+        "WITH t AS (SELECT 'pg_authid'::regclass AS r) SELECT * FROM t",  # in a CTE
+        "SELECT * FROM orders WHERE 'pg_authid'::regclass IS NOT NULL",  # in WHERE
+        "SELECT * FROM orders WHERE order_id IN (SELECT 'x'::regclass::oid::int)",  # subquery
+        "SELECT * FROM orders ORDER BY 'pg_authid'::regclass",
+        # Fail closed: types sqlglot knows only by name (enums, system types).
+        "SELECT ship_country::country_enum FROM orders",
+        "SELECT '1'::xid",
+        "SELECT '(0,1)'::tid",
+        "SELECT '0/0'::pg_lsn",
+        # Not needed by analyst SQL (compare with a quoted value instead): refused too.
+        "SELECT '{}'::json",
+        "SELECT '{}'::jsonb",
+        "SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid",
+        "SELECT '1'::money",
+        "SELECT 'x'::name",
+    ],
+)
+def test_other_types_rejected(sql: str) -> None:
+    assert_rejected(sql, "Converting to .+ is not allowed")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM orders TABLESAMPLE SYSTEM (50)",
+        "SELECT * FROM orders TABLESAMPLE BERNOULLI (1) REPEATABLE (42)",
+        "SELECT count(*) FROM (SELECT * FROM orders TABLESAMPLE SYSTEM (10)) AS s",
+    ],
+)
+def test_tablesample_rejected(sql: str) -> None:
+    assert_rejected(sql, "TABLESAMPLE is not allowed")
 
 
 # --- Check 6: row limit --------------------------------------------------------------------

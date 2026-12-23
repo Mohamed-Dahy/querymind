@@ -1,10 +1,11 @@
 """Request and response bodies of the HTTP API (they also define the OpenAPI docs at /docs)."""
 
+import unicodedata
 from datetime import datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 from querymind.agent.events import (
     AttemptFailedEvent,
@@ -26,7 +27,12 @@ from querymind.agent.schemas import (
     ShownSchema,
 )
 from querymind.api.ratelimit import LimitName
+from querymind.db.executor import QueryResult
+from querymind.insights.change import ChangeBreakdown, ChangeRequest, explain_change, shape_problem
+from querymind.insights.charts import ChartSpec, pick_chart
+from querymind.scheduler.schedule import Schedule
 from querymind.store.conversations import ConversationSummary, SavedQuestion, TableQuestion
+from querymind.store.watches import InboxItem, Watch, WatchKind
 
 
 class AskRequest(BaseModel):
@@ -50,6 +56,17 @@ class AskRequest(BaseModel):
     )
 
 
+class ChangeAskRequest(AskRequest):
+    """ "Why did it change?" (7.2): a follow-up on an earlier answer, with what to explain."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    conversation_id: UUID = Field(
+        description="The conversation of the earlier answer: its SQL defines the measure"
+    )
+    change: ChangeRequest
+
+
 class ResultWarning(BaseModel):
     """A sign that the result may be wrong although the query ran (see agent/sanity.py)."""
 
@@ -63,8 +80,18 @@ class FailedAttempt(BaseModel):
     """A SQL try that failed or looked wrong before the answer. No hint written for the LLM."""
 
     sql: str
-    kind: Literal["unsafe", "db_error", "timeout", "suspicious"]
+    # too_heavy: 9.4; too_large: audit QM-01
+    kind: Literal["unsafe", "db_error", "timeout", "suspicious", "too_heavy", "too_large"]
     message: str
+
+
+class CacheInfo(BaseModel):
+    """9.2: this answer's SQL was reused from an earlier question (no LLM call)."""
+
+    similarity: float = Field(description="1 = the same question; less = a close paraphrase")
+    saved_usd: float | None = Field(
+        description="What answering it the first time cost: what this answer saved (list price)"
+    )
 
 
 class AskResponse(BaseModel):
@@ -123,6 +150,31 @@ class AskResponse(BaseModel):
     usage: LLMUsage | None = Field(
         default=None, description="Which model answered, on whose key, its tokens and cost"
     )
+    chart: ChartSpec | None = Field(
+        default=None,
+        description="The chart that fits these rows, as column positions (7.1); kind 'none' says "
+        "why there is none. Null on answers saved before 7.1",
+    )
+    change: ChangeBreakdown | None = Field(
+        default=None,
+        description='"Why did it change?" (7.2, POST /ask/change/stream): the breakdown, its '
+        "sentence is `answer`. Null on every other answer",
+    )
+    turn: int | None = Field(
+        default=None,
+        description="This answer's turn number in its conversation, from 1: what a re-run or a "
+        "watch (POST /watches) names. Null when history is off (the turn wasn't saved)",
+    )
+    cache: CacheInfo | None = Field(
+        default=None,
+        description="9.2: set when the SQL came from the answer cache: it was checked and run "
+        "again now, as you, and the answer is the template's. Null: written for this question",
+    )
+    trace_url: str | None = Field(
+        default=None,
+        description="This question's trace in Langfuse (9.1): only its project's members can open "
+        "it. Null when tracing is off",
+    )
 
     @classmethod
     def from_result(cls, result: AskResult, *, conversation_id: UUID) -> "AskResponse":
@@ -151,10 +203,16 @@ class AskResponse(BaseModel):
             tables_used=list(result.tables_used),
             sources=list(result.sources),
             search_question=result.search_question,
+            cache=(
+                CacheInfo(similarity=result.cache.similarity, saved_usd=result.cache.saved_usd)
+                if result.cache is not None
+                else None
+            ),
             example_questions=list(result.example_questions),
             sql_attempts=result.sql_attempts,
             duration_ms=result.duration_ms,
             usage=result.usage,
+            chart=pick_chart(result.result),
         )
 
 
@@ -168,6 +226,11 @@ class ClarificationResponse(BaseModel):
     options: list[str] = Field(examples=[["by total revenue", "by number of orders"]])
     usage: LLMUsage | None = Field(
         default=None, description="Which model answered, on whose key, its tokens and cost"
+    )
+    trace_url: str | None = Field(
+        default=None,
+        description="This question's trace in Langfuse (9.1): only its project's members can open "
+        "it. Null when tracing is off",
     )
 
     @classmethod
@@ -193,6 +256,11 @@ class RefusalResponse(BaseModel):
     usage: LLMUsage | None = Field(
         default=None, description="Which model answered, on whose key, its tokens and cost"
     )
+    trace_url: str | None = Field(
+        default=None,
+        description="This question's trace in Langfuse (9.1): only its project's members can open "
+        "it. Null when tracing is off",
+    )
 
 
 # The body of a successful POST /ask: `kind` tells which of the three it is.
@@ -214,6 +282,31 @@ def reply_from(
         conversation_id=conversation_id,
         message=reply.message,
         usage=reply.usage,
+    )
+
+
+def with_breakdown(
+    response: AskResponse | ClarificationResponse | RefusalResponse,
+    change: ChangeRequest | None,
+) -> AskResponse | ClarificationResponse | RefusalResponse:
+    """For a "Why did it change?" answer (7.2): the breakdown of its rows, and its sentence as
+    the answer. Anything else is returned as it is: an ordinary question, the agent asking back,
+    or rows the breakdown can't read (the answer then keeps its `change_shape` warning)."""
+    if change is None or not isinstance(response, AskResponse):
+        return response
+    result = QueryResult(
+        columns=response.columns,
+        rows=response.rows,
+        row_count=response.row_count,
+        truncated=response.truncated,
+        duration_ms=0,
+        masked_columns=response.masked_columns,
+    )
+    if shape_problem(result) is not None:
+        return response
+    breakdown = explain_change(result, change)
+    return response.model_copy(
+        update={"change": breakdown, "answer": breakdown.sentence, "answer_from_llm": False}
     )
 
 
@@ -351,8 +444,54 @@ class RerunResponse(BaseModel):
         "row security applied); null = not limited",
     )
     ran_at: datetime = Field(description="When these rows were read")
+    chart: ChartSpec | None = Field(
+        default=None, description="The chart that fits the fresh rows (7.1), as in AskResponse"
+    )
 
 
 class HealthResponse(BaseModel):
     status: str = Field(examples=["ok"])
     version: str
+
+
+# --- Watches and the alerts inbox (8.1) ---
+
+
+# Unicode categories: control characters (Cc: \n, \t, NUL…), line and paragraph separators.
+_NOT_IN_A_NAME = frozenset({"Cc", "Zl", "Zp"})
+
+
+class WatchCreate(BaseModel):
+    """Make a watch from a saved answer. Only which answer: its question, SQL and database are
+    read on the server from the saved turn, never sent by the client."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    conversation_id: UUID
+    n: int = Field(ge=1, description="The answer's turn number (`turn` on the reply)")
+    kind: WatchKind = Field(
+        description="alert: tell me when the newest value is unusual (a line chart only); "
+        "report: send me the numbers on a schedule"
+    )
+    name: str = Field(min_length=1, max_length=100, examples=["Monthly sales"])
+    schedule: Schedule
+    email: bool = Field(default=False, description="Also email me (once my address is checked)")
+
+    @field_validator("name")
+    @classmethod
+    def _one_line(cls, name: str) -> str:
+        """The name goes into email subjects and inbox titles: control characters and line
+        breaks are refused (a subject can't hold a line break; audit QM-11). Accents, emoji and
+        other text are fine."""
+        if any(unicodedata.category(c) in _NOT_IN_A_NAME for c in name):
+            raise ValueError("the name can't contain line breaks or control characters")
+        return name
+
+
+class WatchList(BaseModel):
+    watches: list[Watch]
+
+
+class InboxList(BaseModel):
+    items: list[InboxItem] = Field(description="The newest items first (at most 100)")
+    unread: int = Field(description="How many of all items are unread")

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext } from 'react'
 
 import type { ConversationDetail, RerunResult } from '@/api/conversations'
+import type { ChangeRequest } from '@/api/stream'
 
 import { conversationAt, NEW_CONVERSATION, type CanvasStore, type Conversation } from './state'
 
@@ -9,7 +10,8 @@ export type DraftState = { draft: string }
 
 export type CanvasContextValue = {
   store: CanvasStore
-  ask: (key: string, question: string, parentId?: string) => void
+  /** `change`: a "Why did it change?" follow-up (7.2), sent to its own route. */
+  ask: (key: string, question: string, parentId?: string, change?: ChangeRequest) => void
   retry: (key: string, cellId: string) => void
   stop: (cellId: string) => void
   newConversation: () => void
@@ -17,6 +19,10 @@ export type CanvasContextValue = {
   askNew: (question: string) => void
   /** Starts over at an empty `/`, with this question in the composer, not sent. */
   draftNew: (question: string) => void
+  /** Starts over with a dashboard from one sentence (7.3): planned, then each question asked. */
+  buildBoard: (request: string) => void
+  /** Stops a board (its `Board.id`) while it is planned or asked: no more of its questions go out. */
+  stopBoard: (boardId: string) => void
   /** Puts a saved conversation on the canvas, if nothing is there yet. */
   load: (conversation: ConversationDetail) => void
   /** Fresh rows for a saved cell. */
@@ -38,7 +44,7 @@ export type ConversationView = {
   conversation: Conversation
   /** A question is running: the composer and the examples wait (one question at a time). */
   busy: boolean
-  ask: (question: string, parentId?: string) => void
+  ask: (question: string, parentId?: string, change?: ChangeRequest) => void
   /** Runs a failed cell's question again, in that cell. */
   retry: (cellId: string) => void
   /** Stops a running cell's question. */
@@ -52,9 +58,14 @@ export function useConversation(key: string): ConversationView {
   const { store, ask: askIn, retry: retryIn, stop, load, applyRerun: rerunIn } = useCanvas()
 
   const conversation = conversationAt(store, key)
-  const busy = conversation.cells.some((cell) => cell.status === 'running')
+  // A board being planned has no cell yet, but its questions are about to come here (audit QM-25):
+  // a question typed meanwhile would race them for the conversation.
+  const busy =
+    conversation.cells.some((cell) => cell.status === 'running') ||
+    conversation.board?.status === 'planning'
   const ask = useCallback(
-    (question: string, parentId?: string) => askIn(key, question, parentId),
+    (question: string, parentId?: string, change?: ChangeRequest) =>
+      askIn(key, question, parentId, change),
     [askIn, key],
   )
   const retry = useCallback((cellId: string) => retryIn(key, cellId), [retryIn, key])
@@ -76,16 +87,30 @@ export function useDraftNew(): (question: string) => void {
   return useCanvas().draftNew
 }
 
+/** Builds a dashboard from one sentence (7.3) in a new conversation. */
+export function useBuildBoard(): (request: string) => void {
+  return useCanvas().buildBoard
+}
+
+/** Stops a board while it runs (its Stop button, BoardView). */
+export function useStopBoard(): (boardId: string) => void {
+  return useCanvas().stopBoard
+}
+
 /** Starts over at an empty `/`. The old conversation stays at its own URL. */
 export function useNewConversation(): () => void {
   return useCanvas().newConversation
 }
 
 /**
- * A question is running at `/` with no conversation id yet. Starting over (a new conversation)
- * would cancel it, because its answer would have nowhere to land.
+ * A question is running at `/` with no conversation id yet, or a board is being planned there.
+ * Starting over (a new conversation) would cancel it, because its answer would have nowhere to land.
  */
 export function useNewConversationBusy(): boolean {
   const conversation = conversationAt(useCanvas().store, NEW_CONVERSATION)
-  return conversation.id === null && conversation.cells.some(({ status }) => status === 'running')
+  return (
+    conversation.id === null &&
+    (conversation.cells.some(({ status }) => status === 'running') ||
+      conversation.board?.status === 'planning')
+  )
 }

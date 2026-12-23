@@ -1,16 +1,30 @@
 # Evals in CI (Phase 4.7): 12 fixed golden questions through the real agent and a real LLM.
 # Fails when more than one question that passed in evals/ci_baseline.json fails now.
 #
-# Only on changes that can move accuracy (it spends free-tier LLM quota: ~45K Groq tokens a run).
-# Forked PRs don't get secrets, so the job is skipped there instead of failing.
+# Only on changes to what it runs (it spends free-tier LLM quota: ~45K Groq tokens a run).
+# Forked PRs and Dependabot's runs don't get the secrets, so the job is skipped there instead of failing.
 name: Evals
 
 on:
   pull_request:
+    # Everything the job runs (audit QM-32): the gate, the eval runs it starts, the seeds and the
+    # index build, with all the code they import. tests/unit/test_evals_workflow.py fails if a file
+    # they import is missing here, or if the two lists (pull_request, push) differ.
     paths:
+      - "src/querymind/__init__.py"
+      - "src/querymind/config.py"
       - "src/querymind/agent/**"
+      - "src/querymind/cache/**"
+      - "src/querymind/db/**"
+      - "src/querymind/insights/**"
+      - "src/querymind/llm/**"
+      - "src/querymind/safety/**"
       - "src/querymind/semantic/**"
       - "semantic_layer/**"
+      - "data/seed_northwind.py"
+      - "data/seed_chinook.py"
+      - "scripts/build_index.py"
+      - "uv.lock" # library versions (LangGraph, sqlglot, the LLM SDKs)
       - "evals/**"
       # The evals page's numbers: they can't change what the gate measures.
       - "!evals/snapshot.json"
@@ -19,10 +33,24 @@ on:
       - ".github/workflows/evals.yml"
   push:
     branches: [main]
+    # Everything the job runs (audit QM-32): the gate, the eval runs it starts, the seeds and the
+    # index build, with all the code they import. tests/unit/test_evals_workflow.py fails if a file
+    # they import is missing here, or if the two lists (pull_request, push) differ.
     paths:
+      - "src/querymind/__init__.py"
+      - "src/querymind/config.py"
       - "src/querymind/agent/**"
+      - "src/querymind/cache/**"
+      - "src/querymind/db/**"
+      - "src/querymind/insights/**"
+      - "src/querymind/llm/**"
+      - "src/querymind/safety/**"
       - "src/querymind/semantic/**"
       - "semantic_layer/**"
+      - "data/seed_northwind.py"
+      - "data/seed_chinook.py"
+      - "scripts/build_index.py"
+      - "uv.lock" # library versions (LangGraph, sqlglot, the LLM SDKs)
       - "evals/**"
       # The evals page's numbers: they can't change what the gate measures.
       - "!evals/snapshot.json"
@@ -41,7 +69,13 @@ permissions:
 jobs:
   evals:
     name: Accuracy gate (12 golden questions)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Skipped where there are no secrets: PRs from forks, and Dependabot's runs (they get only
+    # Dependabot secrets, so the real keys would be empty and the gate red). After a merge, the push to
+    # main runs the gate with the keys.
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -53,11 +87,12 @@ jobs:
       POSTGRES_ADMIN_PASSWORD: ci-admin-password
       ANALYST_RO_USER: analyst_ro
       ANALYST_RO_PASSWORD: ci-readonly-password
-      # The real keys, from the repository's secrets (Settings > Secrets and variables > Actions).
+      # No real key at job level (audit QM-30): every step, and every action it runs, would see it.
+      # Config requires the active provider's key to load at all, so the steps that call no model
+      # (seeding) get a throwaway one; the two steps that do call one get the real keys below.
       LLM_PROVIDER: groq
-      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GROQ_API_KEY: ci-not-a-real-key
       GROQ_MODEL: openai/gpt-oss-120b # the app default; the gate runs evals.gate's CI_MODEL
-      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
       # The agent settings of .env.example: the gate refuses a run whose settings differ from the baseline.
       LLM_TEMPERATURE: 0
       MAX_SQL_ATTEMPTS: 3
@@ -85,10 +120,10 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           enable-cache: true
 
@@ -100,15 +135,23 @@ jobs:
           uv run python data/seed_northwind.py
           uv run python data/seed_chinook.py
 
+      # The real keys, from the repository's secrets (Settings > Secrets and variables > Actions),
+      # only on the steps that need them.
       - name: Build the schema index (Gemini embeddings)
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
         run: uv run python scripts/build_index.py
 
+      # Groq answers; Google embeds each question for the schema retrieval.
       - name: Ask the 12 questions and compare with the baseline
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
         run: uv run python -m evals.gate run
 
       - name: Keep the reports (download them from the run's page)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: eval-reports
           path: ci-reports/

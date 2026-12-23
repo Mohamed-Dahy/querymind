@@ -66,5 +66,43 @@ class AlreadyMemberError(StoreError):
     """The account is already a member of this workspace (5.12). Safe to show."""
 
 
+class EmailNotVerifiedError(StoreError):
+    """This server sends email, and the account's address isn't verified, so it can't be added
+    to a workspace: nobody has proved they own it (audit QM-06). Safe to show."""
+
+
 class LastAdminError(StoreError):
     """The change would leave the workspace with no admin (5.12). Safe to show."""
+
+
+class WatchNotFoundError(StoreError):
+    """This user has no watch (or inbox item) with that id (8.1). Safe to show."""
+
+
+class WatchLimitError(StoreError):
+    """The user already has the most watches allowed (8.1). Safe to show."""
+
+
+class WatchShapeError(StoreError):
+    """Only an answer drawn as a line over time can be watched for unusual values (8.2). Safe
+    to show."""
+
+
+class EmailCheckInvalidError(StoreError):
+    """An email check link that is wrong, used, expired or someone else's (8.3). Safe to show."""
+
+
+class EmailCheckLimitError(StoreError):
+    """Too many check links asked for in the last hour (8.3). Safe to show."""
+
+
+class FeedbackNotFoundError(StoreError):
+    """No such rating or learned example in this workspace (9.5). Safe to show."""
+
+
+class FeedbackStateError(StoreError):
+    """The rating can't be used that way, e.g. a 👎 as an example (9.5). Safe to show."""
+
+
+class EmailOffError(StoreError):
+    """This server has no SMTP set up, so no email can be sent or checked (8.3). Safe to show."""

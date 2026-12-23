@@ -62,14 +62,14 @@ def test_questions_per_user_per_minute() -> None:
     rules = limits(clock)
     user = uuid4()
     for _ in range(3):
-        rules.check_question(user)
+        rules.check_question(user, demo_key=True)
 
     with pytest.raises(RateLimitedError) as info:
-        rules.check_question(user)
+        rules.check_question(user, demo_key=True)
     assert info.value.retry_after_seconds == 60
     assert info.value.limit == "questions_minute"  # U7.5: the web names the limit
     assert str(info.value).startswith("You can ask 3 questions a minute.")
-    rules.check_question(uuid4())  # someone else still can
+    rules.check_question(uuid4(), demo_key=True)  # someone else still can
 
 
 def test_questions_per_user_per_day() -> None:
@@ -77,11 +77,11 @@ def test_questions_per_user_per_day() -> None:
     rules = limits(clock)
     user = uuid4()
     for _ in range(5):
-        rules.check_question(user)
+        rules.check_question(user, demo_key=True)
         clock.now += 61  # never three in a minute
 
     with pytest.raises(RateLimitedError) as info:
-        rules.check_question(user)
+        rules.check_question(user, demo_key=True)
     assert info.value.retry_after_seconds > 60 * 60  # hours: the day's first one must age out
     assert info.value.limit == "questions_day"
     assert "5 questions a day" in str(info.value)
@@ -92,10 +92,10 @@ def test_the_minute_and_the_day_both_full_names_the_day() -> None:
     rules = limits(Clock(), questions_per_minute=3, questions_per_day=3)
     user = uuid4()
     for _ in range(3):
-        rules.check_question(user)
+        rules.check_question(user, demo_key=True)
 
     with pytest.raises(RateLimitedError) as info:
-        rules.check_question(user)
+        rules.check_question(user, demo_key=True)
     assert info.value.limit == "questions_day"
 
 
@@ -103,24 +103,65 @@ def test_a_total_for_everyone_so_many_accounts_cant_add_up() -> None:
     clock = Clock()
     rules = limits(clock)
     for _ in range(8):
-        rules.check_question(uuid4())  # 8 different users, one question each
+        rules.check_question(uuid4(), demo_key=True)  # 8 different users, one question each
 
     with pytest.raises(RateLimitedError) as info:
-        rules.check_question(uuid4())
+        rules.check_question(uuid4(), demo_key=True)
     assert info.value.limit == "questions_everyone"
 
 
 def test_a_refused_request_uses_up_nothing() -> None:
     clock = Clock()
     rules = limits(clock, questions_total_per_day=1)
-    rules.check_question(uuid4())  # the total is now full
+    rules.check_question(uuid4(), demo_key=True)  # the total is now full
     user = uuid4()
     for _ in range(5):
         with pytest.raises(RateLimitedError):
-            rules.check_question(user)
+            rules.check_question(user, demo_key=True)
 
     # If refused tries counted, this user's minute (3) would be full too.
     assert rules._questions_minute.wait(str(user)) == 0
+
+
+def test_questions_on_a_workspaces_own_key_dont_count_toward_the_total() -> None:
+    # Audit QM-07: accounts on the demo key fill the total, but a workspace that pays its own
+    # LLM calls isn't locked out by them.
+    rules = limits(Clock(), questions_total_per_day=1)
+    rules.check_question(uuid4(), demo_key=True)  # the total is now full
+    for _ in range(3):
+        rules.check_question(uuid4(), demo_key=False)  # own key: still answered
+
+    with pytest.raises(RateLimitedError) as info:
+        rules.check_question(uuid4(), demo_key=True)
+    assert info.value.limit == "questions_everyone"
+
+
+def test_own_key_questions_leave_the_total_to_the_demo_key() -> None:
+    rules = limits(Clock(), questions_total_per_day=1)
+    for _ in range(3):
+        rules.check_question(uuid4(), demo_key=False)
+
+    rules.check_question(uuid4(), demo_key=True)  # the total's one place is still free
+
+
+def test_a_user_on_their_own_key_keeps_their_own_limits() -> None:
+    # Each question still runs SQL on our server: the per-user minute and day still apply.
+    clock = Clock()
+    rules = limits(clock)
+    user = uuid4()
+    for _ in range(3):
+        rules.check_question(user, demo_key=False)
+    with pytest.raises(RateLimitedError) as info:
+        rules.check_question(user, demo_key=False)
+    assert info.value.limit == "questions_minute"
+
+    for _ in range(2):
+        clock.now += 61
+        rules.check_question(user, demo_key=False)  # 5 today: the day is full
+    clock.now += 61
+    with pytest.raises(RateLimitedError) as info:
+        rules.check_question(user, demo_key=False)
+    assert info.value.limit == "questions_day"
 
 
 def test_logins_per_email_and_per_address() -> None:
@@ -161,7 +202,7 @@ def test_many_threads_at_once_never_get_past_the_limit() -> None:
 
     def ask() -> None:
         try:
-            rules.check_question(user)
+            rules.check_question(user, demo_key=True)
             allowed.append(True)
         except RateLimitedError:
             allowed.append(False)

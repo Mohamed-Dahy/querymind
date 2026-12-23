@@ -96,8 +96,9 @@ QueryMind runs SQL written by an AI, so the database is protected in layers:
   15 minutes). Passwords are stored only as Argon2id hashes. The refresh token sits in an httpOnly cookie, is
   replaced on every use, and a copied one that comes back logs that whole session out. Each user sees only their
   own conversations: someone else's reads as "doesn't exist". A test calls every route without a login.
-- **Rate limits.** Per user (10 questions a minute, 200 a day), for everyone together (1,000 questions a day: it
-  is our LLM key), on re-runs, and on logins per address and per email, so passwords can't be guessed in bulk.
+- **Rate limits.** Per user (10 questions a minute, 200 a day), for everyone together on our demo LLM key
+  (1,000 questions a day; a workspace on its own key doesn't count toward it), on re-runs, and on logins per address and per email, so passwords can't be guessed in bulk.
+  At most 3 questions running at once per user and 24 in all, so slow questions can't block logins.
   Over a limit: HTTP 429 with `Retry-After`, and the web UI counts down.
 - **Bring your own LLM key.** A workspace admin picks a provider from a fixed list (Groq, Gemini, OpenAI,
   OpenRouter, DeepSeek, Together, Anthropic), a model and a key; one tiny test call checks them before saving, and
@@ -163,6 +164,10 @@ Things that switch it off:
   their role or removes them. A change applies at the person's very next request (the role is read from the
   membership every time, not trusted from the login token), and a workspace can never lose its last admin.
   Someone in several workspaces switches between them; removed from one, they land back in their own.
+  Sign-up doesn't prove an email address, so on a server that sends email (`SMTP_HOST` set) only a **verified**
+  address can be added: the person opens the link from their Alerts page first. Accounts made before this
+  check start unverified. Without email nothing can be proved: the member is added, marked "email not
+  verified", and the admin is told to make sure it is the right person.
 
 ## How accurate is it?
 
@@ -262,7 +267,7 @@ git clone https://github.com/Mohamed-Dahy/querymind.git
 cd querymind
 
 uv sync                                # install dependencies
-cp .env.example .env                   # then edit .env: passwords, your API key and JWT_SECRET
+cp .env.example .env                   # then edit .env: passwords, your API key, JWT_SECRET, SECRETS_KEY
                                        # (Windows PowerShell: Copy-Item .env.example .env)
 
 docker compose up -d --wait            # start Postgres + pgvector on 127.0.0.1:5433
@@ -272,8 +277,17 @@ uv run python scripts/build_index.py   # index the tables for retrieval (needs a
 uv run python data/setup_app_db.py     # the app's own storage: accounts and saved conversations
 ```
 
-The API needs `APP_DB_USER`, `APP_DB_PASSWORD` and `JWT_SECRET` in `.env` (it signs the login tokens; make one
-with `uv run python -c "import secrets; print(secrets.token_urlsafe(48))"`). Scripts and evals don't need them.
+The API needs four more values in `.env`, and refuses to start without them (scripts and evals don't need them):
+
+- `APP_DB_USER` and `APP_DB_PASSWORD`: its own database role, which `setup_app_db.py` creates.
+- `JWT_SECRET` signs the login tokens. Make one with
+  `uv run python -c "import secrets; print(secrets.token_urlsafe(48))"`
+- `SECRETS_KEY` encrypts the LLM keys and database passwords that users save. Make one with
+  `uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
+
+Keep both secrets private: anyone with `JWT_SECRET` can log in as anyone, and anyone with `SECRETS_KEY` and a copy
+of the database can read every saved key. Both are empty in `.env.example` on purpose, so an example value can
+never be reused.
 
 Without a Google key the app still works: it sends the whole schema and logs a warning.
 
@@ -340,3 +354,27 @@ npm --prefix web run build && npm --prefix web run size   # web: production buil
 npx --prefix web playwright install chromium   # once: the browser for the tests below
 npm --prefix web run e2e         # web: every screen in a real browser, with accessibility checks (axe)
 ```
+
+### Run the production stack
+
+The same two images a server runs (the API, and nginx serving the built web UI), with a Postgres of their own, on
+http://localhost:8080:
+
+```bash
+docker compose -f docker-compose.prod.yml up --build -d --wait   # build, start, wait until healthy
+bash scripts/prod_smoke.sh                                       # 33 checks through nginx (Git Bash on Windows)
+docker compose -f docker-compose.prod.yml logs -f api            # the API's logs (JSON)
+docker compose -f docker-compose.prod.yml down                   # stop (add -v to delete its data too)
+```
+
+It reads the same `.env`, but runs as production (`APP_ENV=prod`):
+
+- The API refuses to start while a password or key still has its `.env.example` value (`change-me…`,
+  `…_your_key_here`). Set real ones first.
+- `/docs`, `/redoc` and `/openapi.json` are off.
+- The API container gets no database superuser login. Only the one-off `setup` container, which loads the sample
+  data and the app's storage, has it.
+- Saving a database on a private address is refused (`ALLOW_PRIVATE_DATABASES=false`), whatever `.env` says.
+
+It runs next to the dev stack without clashing: its own project name, volume and network, and its database isn't
+published on a port. To use another port than 8080, set `WEB_PORT` in `.env`.

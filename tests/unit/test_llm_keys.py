@@ -29,6 +29,7 @@ from querymind.llm.key_check import KeyCheckAnswer, KeyCheckError, check_key
 from querymind.llm.workspace import WorkspaceLLMs
 from querymind.secrets.errors import SecretNotFoundError, SecretUnreadableError
 from querymind.store.audit import AuditEntry
+from querymind.store.errors import StoreUnavailableError
 from querymind.store.llm_keys import LLMKeyRecord
 from tests.auth_helpers import OTHER_USER, TEST_USER, signed_in
 from tests.unit.test_api import RESULT
@@ -382,6 +383,64 @@ def test_the_stream_also_runs_on_the_workspaces_own_provider() -> None:
     assert response.status_code == 200
     [llm] = pipeline.llms
     assert isinstance(llm, NamedLLM) and llm.name == "groq"
+
+
+# --- The total for everyone counts only questions on the demo key (audit QM-07) ---------------
+
+
+def one_question_for_everyone() -> RateLimits:
+    return RateLimits(
+        questions_per_minute=10,
+        questions_per_day=10,
+        questions_total_per_day=1,
+        reruns_per_minute=10,
+        logins_per_ip_per_minute=10,
+        logins_per_email_per_minute=10,
+        signups_per_ip_per_hour=10,
+    )
+
+
+def ask(client: TestClient, path: str = "/ask") -> int:
+    return client.post(path, json={"question": "How many customers?"}).status_code
+
+
+def test_a_workspace_on_its_own_key_is_not_locked_out_by_the_demos_total() -> None:
+    keys = MemoryKeys()
+    keys.save(TEST_USER.workspace_id, "groq", "openai/gpt-oss-120b", SecretStr(GROQ_KEY))
+    app = app_with(keys, limits=one_question_for_everyone())
+
+    with TestClient(app) as client:
+        signed_in(app, OTHER_USER)  # no key saved: the demo key
+        first_demo = ask(client)  # the total for everyone is now full
+        signed_in(app, TEST_USER)  # its own key
+        own = [ask(client), ask(client), ask(client, "/ask/stream"), ask(client, "/ask/stream")]
+        signed_in(app, OTHER_USER)
+        second_demo = client.post("/ask", json={"question": "How many customers?"})
+
+    assert first_demo == 200
+    assert own == [200, 200, 200, 200]
+    assert second_demo.status_code == 429
+    assert second_demo.json()["limit"] == "questions_everyone"
+
+
+class FailingKeys(MemoryKeys):
+    """The key store's database is down."""
+
+    def get(self, workspace_id: UUID) -> LLMKeyRecord | None:
+        raise StoreUnavailableError("Saved keys aren't available right now.")
+
+
+def test_a_key_store_that_fails_counts_as_the_demo_key_and_the_question_is_audited() -> None:
+    # Fail closed: the limit can't tell whose key it is, so the stricter limits apply. The
+    # route's own lookup then fails inside its `try`: an error reply with its audit line (§8.7).
+    audit = MemoryAudit()
+    app = signed_in(app_with(FailingKeys(), audit=audit, limits=one_question_for_everyone()))
+
+    with TestClient(app) as client:
+        statuses = [ask(client), ask(client)]
+
+    assert statuses == [503, 429]  # the first one used the total for everyone
+    assert [line.action for line in audit.lines] == ["ask"]
 
 
 # --- An unreadable key still gets the question's audit line (§8.7) -----------------------------

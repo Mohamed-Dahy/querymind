@@ -28,7 +28,6 @@ answer. Uses real LLM calls: not run in CI.
 """
 
 import argparse
-import logging
 import statistics
 import sys
 import time
@@ -140,38 +139,16 @@ class QualityRun(BaseModel):
 # ---------------------------------------------------------------- stage 1: answers
 
 
-class SummaryCapture(logging.Handler):
-    """The summary the LLM wrote when grounding.py rejected it.
-
-    The summarizer then shows a templated fallback instead, so the AskResult no longer has
-    the LLM's sentence; its warning log line does (`llm_answer`, `ungrounded`).
-    """
-
-    LOGGER = "querymind.agent.summarizer"
-
-    def __init__(self) -> None:
-        super().__init__(logging.WARNING)
-        self.rejected: tuple[str, list[str]] | None = None
-
-    def emit(self, record: logging.LogRecord) -> None:
-        text = getattr(record, "llm_answer", None)
-        if isinstance(text, str):
-            self.rejected = (text, [str(n) for n in getattr(record, "ungrounded", [])])
-
-    @classmethod
-    def attach(cls) -> "SummaryCapture":
-        handler = cls()
-        logging.getLogger(cls.LOGGER).addHandler(handler)
-        return handler
-
-
 def answer_case(
     item: GoldenQuestion,
     outcome: Outcome,
     reply: AgentReply | None,
-    rejected: tuple[str, list[str]] | None,
 ) -> AnswerCase:
-    """What stage 1 saves for one question. `rejected` = the summary grounding.py replaced."""
+    """What stage 1 saves for one question.
+
+    When grounding.py replaced the LLM's summary, the user saw a template, so the judge gets
+    the LLM's own sentence instead (`answer.rejected_text`, never serialized).
+    """
     case = AnswerCase(
         id=item.id,
         question=item.question,
@@ -181,14 +158,17 @@ def answer_case(
     if not isinstance(reply, AskResult):
         return case.model_copy(update={"skipped": outcome.reason or "no answer"})
     result = reply.result
-    result_json, shown = result_for_llm(result)
-    note = result_note(shown=shown, total=result.row_count, truncated=result.truncated)
-    case = case.model_copy(update={"context": f"{result_json}\n{note}"})
+    view = result_for_llm(result)
+    note = result_note(
+        shown=view.shown, total=result.row_count, truncated=result.truncated, cut=view.cut
+    )
+    case = case.model_copy(update={"context": f"{view.json}\n{note}"})
     if reply.answer.from_llm:
         return case.model_copy(update={"summary": reply.answer.text, "from_llm": True})
-    if rejected is not None:
-        summary, ungrounded = rejected
-        return case.model_copy(update={"summary": summary, "ungrounded": ungrounded})
+    rejected = reply.answer
+    if rejected.rejected_text is not None:
+        update = {"summary": rejected.rejected_text, "ungrounded": list(rejected.ungrounded)}
+        return case.model_copy(update=update)
     # No rows (nothing to explain, so no LLM call) or the summary call itself failed.
     return case.model_copy(update={"skipped": "no LLM summary: empty result or the LLM failed"})
 
@@ -199,7 +179,6 @@ def collect_answers(
     ask: Callable[[GoldenQuestion], AgentReply],
     reference: ReferenceFn,
     capture: AuditCapture,
-    summaries: SummaryCapture,
     on_case: Callable[[AnswerCase], None],
     retries: int,
     backoff_seconds: float,
@@ -214,7 +193,6 @@ def collect_answers(
     for number, item in enumerate(items, start=1):
         replies.clear()
         capture.last = AuditedAsk()
-        summaries.rejected = None
         outcome = evaluate_question(
             item,
             ask=remembering,
@@ -223,7 +201,7 @@ def collect_answers(
             backoff_seconds=backoff_seconds,
             last_audit=lambda: capture.last,
         )
-        case = answer_case(item, outcome, replies[-1] if replies else None, summaries.rejected)
+        case = answer_case(item, outcome, replies[-1] if replies else None)
         on_case(case)
         shown = "skipped: " + case.skipped if case.skipped else _shown(case)
         print(f"[{number:2}/{len(items)}] {item.id:30} SQL {_mark(case.sql_match)}  {shown}")
@@ -759,7 +737,6 @@ def _stage_answers(
         ask=ask,
         reference=lambda item: references[item.id],
         capture=capture,
-        summaries=SummaryCapture.attach(),
         on_case=on_case,
         retries=args.retries,
         backoff_seconds=args.backoff,

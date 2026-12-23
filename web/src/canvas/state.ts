@@ -9,7 +9,7 @@
 import type { AskReply, LimitName } from '@/api/client'
 import type { ConversationDetail, RerunResult } from '@/api/conversations'
 import type { DatabaseId } from '@/api/explorer'
-import type { TraceEvent } from '@/api/stream'
+import type { ChangeRequest, TraceEvent } from '@/api/stream'
 
 /** The key of the conversation that has no id yet: the canvas at `/`. */
 export const NEW_CONVERSATION = 'new'
@@ -44,6 +44,8 @@ export type Cell = {
   trace?: TraceEvent[]
   /** Set on a cell that came from the saved history, whose rows aren't stored. */
   saved?: SavedInfo
+  /** A "Why did it change?" question (7.2): what it explains, so Retry asks the same again. */
+  change?: ChangeRequest
 }
 
 export type SavedInfo = {
@@ -56,11 +58,33 @@ export type SavedInfo = {
 }
 
 /**
+ * A dashboard from one sentence (7.3, U7.7c): planned by the API, then its questions are asked one
+ * after another in this conversation. `cellIds[i]` is the cell of `questions[i]`, once asked.
+ * `stopped`: a question failed (a limit, say) or the user pressed Stop, so the rest weren't asked;
+ * `error` says why. `id`: which board run this is, for its Stop button (CanvasProvider.stopBoard).
+ */
+export type Board = {
+  id: string
+  request: string
+  status: 'planning' | 'asking' | 'done' | 'stopped' | 'failed'
+  title?: string
+  questions: string[]
+  cellIds: string[]
+  error?: CellError
+}
+
+/**
  * `id` is null until the server's first reply gives the conversation one. `connectionId`: the
  * database it is about (null = the demo; U7.1b), set by its first question or its saved copy;
  * undefined until known. Follow-ups always go to it: the API keeps a conversation on its database.
+ * `board`: set when this conversation is a dashboard (7.3).
  */
-export type Conversation = { id: string | null; cells: Cell[]; connectionId?: DatabaseId }
+export type Conversation = {
+  id: string | null
+  cells: Cell[]
+  connectionId?: DatabaseId
+  board?: Board
+}
 
 export type ConversationAction =
   | {
@@ -70,20 +94,28 @@ export type ConversationAction =
       parentId?: string
       /** The database a new conversation's first question goes to. */
       connectionId?: DatabaseId
+      /** A "Why did it change?" question (7.2). */
+      change?: ChangeRequest
     }
   | { type: 'traced'; cellId: string; event: TraceEvent }
   | { type: 'replied'; cellId: string; reply: AskReply }
   | { type: 'failed'; cellId: string; error: CellError }
   | { type: 'retried'; cellId: string }
   | { type: 'rerun'; cellId: string; result: RerunResult }
+  // A dashboard (7.3): started, planned, one of its questions asked, ended.
+  | { type: 'boardStarted'; boardId: string; request: string }
+  | { type: 'boardPlanned'; title: string; questions: string[] }
+  | { type: 'boardAsked'; cellId: string }
+  | { type: 'boardEnded'; status: 'done' | 'stopped' | 'failed'; error?: CellError }
 
 /** One conversation's next state. An action for a cell that can't take it changes nothing. */
 export function conversationReducer(state: Conversation, action: ConversationAction): Conversation {
   switch (action.type) {
     case 'asked': {
-      const { cellId, question, parentId, connectionId } = action
+      const { cellId, question, parentId, connectionId, change } = action
       const cell: Cell = { id: cellId, question, status: 'running' }
       if (parentId !== undefined) cell.parentId = parentId
+      if (change !== undefined) cell.change = change
       const next = { ...state, cells: [...state.cells, cell] }
       // Only the first question picks the database; a follow-up can't move the conversation.
       const first = state.cells.length === 0 && state.id === null
@@ -120,16 +152,63 @@ export function conversationReducer(state: Conversation, action: ConversationAct
           truncated,
           masked_columns,
           row_scope,
+          chart,
           ran_at: freshAt,
         } = action.result
         return {
           ...cell,
-          // masked_columns too (5.4): the fresh rows say which of their columns are masked; and
-          // row_scope (U7.2): today's rows are limited by today's scope.
-          reply: { ...cell.reply, columns, rows, row_count, truncated, masked_columns, row_scope },
+          // masked_columns too (5.4): the fresh rows say which of their columns are masked;
+          // row_scope (U7.2): today's rows are limited by today's scope; and chart (7.1): the
+          // server's choice for the fresh rows.
+          reply: {
+            ...cell.reply,
+            columns,
+            rows,
+            row_count,
+            truncated,
+            masked_columns,
+            row_scope,
+            chart,
+          },
           saved: { ...cell.saved, freshAt },
         }
       })
+    case 'boardStarted':
+      return {
+        ...state,
+        board: {
+          id: action.boardId,
+          request: action.request,
+          status: 'planning',
+          questions: [],
+          cellIds: [],
+        },
+      }
+    case 'boardPlanned':
+      if (state.board === undefined) return state
+      return {
+        ...state,
+        board: {
+          ...state.board,
+          status: 'asking',
+          title: action.title,
+          questions: action.questions,
+        },
+      }
+    case 'boardAsked':
+      if (state.board === undefined) return state
+      return {
+        ...state,
+        board: { ...state.board, cellIds: [...state.board.cellIds, action.cellId] },
+      }
+    case 'boardEnded': {
+      if (state.board === undefined) return state
+      const { error } = action
+      return {
+        ...state,
+        board: { ...state.board, status: action.status, ...(error !== undefined && { error }) },
+      }
+    }
     case 'retried':
       // Same cell, same place on the canvas: it runs again instead of a new cell being added.
       return updateCell(state, action.cellId, 'failed', (cell) => {

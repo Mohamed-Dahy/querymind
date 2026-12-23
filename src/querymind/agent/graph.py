@@ -43,6 +43,11 @@ right after it runs, so no personal value is ever in the state, the summary or t
 Row-level security (5.3): `run_sql` hands the context's `row_scope` to the executor, which sets it
 for the query's transaction; the database's policies then return only that user's rows.
 
+"Why did it change?" (7.2): with a `change` in the context, the same graph runs, but the SQL
+prompts get the breakdown's instructions added (prompts/change_analysis.py), and `check_result`
+sends a result of any other shape to one repair. The API then breaks the rows down
+(insights/change.py). Same validator, limits, row scope and masking as any question.
+
 Live trace (U2.1): `Pipeline.stream` reports each node starting and finishing. Validating and
 running stay one node, so the only hint from inside it is a signal that the query passed.
 
@@ -55,6 +60,7 @@ Print the current diagram with `uv run python scripts/show_graph.py`.
 """
 
 import logging
+from collections.abc import Sequence
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -62,19 +68,36 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 
 from querymind.agent.events import VALIDATED_SIGNAL
+from querymind.agent.prompts.change_analysis import change_question
 from querymind.agent.rewriter import rewrite_question
+from querymind.agent.router import Route, route
 from querymind.agent.sanity import RETRY_CODES, check_result
-from querymind.agent.schemas import AnswerSummary, SqlAttempt, Turn
+from querymind.agent.schemas import (
+    AnswerSummary,
+    CacheHit,
+    FewShotExample,
+    SanityWarning,
+    SqlAttempt,
+    SqlDraft,
+    Turn,
+)
 from querymind.agent.sql_generator import generate_sql, repair_sql
 from querymind.agent.state import AgentContext, AgentState, require
 from querymind.agent.summarizer import fallback_answer, summarize
-from querymind.db.errors import QueryExecutionError, QueryTimeoutError
+from querymind.db.errors import (
+    QueryExecutionError,
+    QueryTimeoutError,
+    QueryTooHeavyError,
+    ResultTooLargeError,
+)
 from querymind.db.executor import execute_query
+from querymind.db.query_cost import cost_limits
 from querymind.db.schema import estimate_tokens
+from querymind.insights.change import shape_problem
 from querymind.llm import LLMError
 from querymind.safety.errors import UnsafeSqlError
 from querymind.safety.pii import NO_MASK
-from querymind.safety.sql_validator import validate_sql
+from querymind.safety.sql_validator import tables_read, validate_sql
 from querymind.semantic.retrieval import SchemaSelection
 
 logger = logging.getLogger(__name__)
@@ -100,12 +123,15 @@ def build_graph(*, checkpointer: BaseCheckpointSaver[str] | None = None) -> Agen
     graph.add_node("summarize", _summarize)
     graph.add_node("remember", _remember)
     graph.add_edge(START, "retrieve_schema")
-    graph.add_edge("retrieve_schema", "generate_sql")
+    # 9.2: a cache hit already has its SQL: straight to run_sql, which checks it as usual.
+    graph.add_conditional_edges("retrieve_schema", _after_retrieve, ["generate_sql", "run_sql"])
     # A draft can be a refusal or a clarifying question instead of SQL (2.4): then stop.
     graph.add_conditional_edges("generate_sql", _after_generate, ["run_sql", "remember"])
     # Conditional edges: the function looks at the state and names the next node.
     graph.add_conditional_edges(
-        "run_sql", _after_run, ["check_result", "repair_sql", "summarize", "remember"]
+        "run_sql",
+        _after_run,
+        ["check_result", "repair_sql", "summarize", "remember", "generate_sql"],
     )
     graph.add_conditional_edges("check_result", _after_check, ["repair_sql", "summarize"])
     # The loop: a repaired query goes back to run_sql, so it is validated again.
@@ -130,14 +156,19 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
             tables=tuple(state["table_names"]),
             schema_tokens=estimate_tokens(state["schema_text"]),
         )
-        return {"schema_selection": full}
+        return {
+            "schema_selection": full,
+            "route": _route(state, runtime, full.tables),
+            "examples": _with_learned(state, runtime, [], shown=full.tables),
+            **_cached(state, runtime),
+        }
     history = state.get("history", [])
     question = state["question"]
     search_question = question
     if history and runtime.context.settings.query_rewriting:
         try:
             search_question = rewrite_question(
-                runtime.context.llm, question=question, history=history
+                runtime.context.llm_for("rewrite"), question=question, history=history
             )
         except LLMError as exc:
             logger.warning(
@@ -147,26 +178,141 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
     # the rewrite what "that" means. The rewrite alone lost tables the typed one found (3.6 eval).
     also = (search_question,) if search_question != question else ()
     # The run's own LLM (5.8: the workspace's key) also does the rerank, if that mode is on.
-    selection = retriever.select(question, history=history, also=also, llm=runtime.context.llm)
+    selection = retriever.select(
+        question, history=history, also=also, llm=runtime.context.llm_for("rerank")
+    )
     return {
         "schema_text": selection.schema_text,
         "repair_schema_text": selection.repair_schema_text,
         "schema_selection": selection.info,
-        "examples": list(selection.examples),  # few-shot (3.5), for the first try and repairs
+        # few-shot (3.5), for the first try and repairs; 9.5: the workspace's learned ones first
+        "examples": _with_learned(
+            state, runtime, list(selection.examples), shown=selection.info.tables
+        ),
         "search_question": search_question if search_question != question else None,
+        "route": _route(state, runtime, selection.info.tables),
+        **_cached(state, runtime),
     }
+
+
+def _with_learned(
+    state: AgentState,
+    runtime: Runtime[AgentContext],
+    examples: list[FewShotExample],
+    *,
+    shown: Sequence[str],
+) -> list[FewShotExample]:
+    """9.5: this workspace's learned examples for the question, before the YAML ones.
+
+    The same rules as the YAML examples (semantic/retrieval.py): every table it reads is in the
+    prompt (`shown`, already only tables this user may see, 5.2), and for a masked user the PII
+    guard would let it run (5.4). Still at most FEW_SHOT_EXAMPLES in all (0 = none, the ablation).
+    A failed lookup only loses the learned ones.
+    """
+    find = runtime.context.find_examples
+    limit = runtime.context.settings.few_shot_examples
+    if find is None or limit == 0:
+        return examples
+    try:
+        learned = find(state["question"], limit)
+    except Exception:
+        logger.warning("learned examples skipped", exc_info=True)
+        return examples
+    guard = runtime.context.pii_guard
+    visible = set(shown)
+    picked = [
+        example.as_few_shot()
+        for example in learned
+        if set(example.tables) <= visible and (guard is None or guard.allows(example.sql))
+    ]
+    seen = {example.question for example in picked}
+    return [*picked, *(e for e in examples if e.question not in seen)][:limit]
+
+
+def _cached(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
+    """9.2: an earlier answer's SQL for this question, if the cache has one.
+
+    Only a first question is looked up (a follow-up's meaning depends on the turns before it),
+    and never a "Why did it change?" run. A hit becomes the draft, so run_sql validates and runs
+    it exactly like the LLM's SQL: this user's tables, masking, rows and the cost check.
+
+    Audit QM-03: the draft's SQL is streamed to the user as soon as this node ends, before
+    run_sql. The cache is shared by everyone on a database (the demo one by every workspace),
+    so a hit is dropped here unless this user may see it: see `_hit_is_visible`.
+    """
+    find = runtime.context.find_cached
+    if find is None or state.get("history") or runtime.context.change is not None:
+        return {"cache_eligible": False}
+    hit = find(state["question"])
+    if hit is None:
+        return {"cache_eligible": True}
+    if not _hit_is_visible(hit.sql, state, runtime):
+        # Someone with more access asked this before. A miss for this user: the LLM writes
+        # SQL from the tables they can see, and nothing of the hit reaches them. Not kept
+        # either, so their narrower answer doesn't replace the entry.
+        logger.info("answer cache hit not visible to this user")
+        return {"cache_eligible": False}
+    logger.info("answer cache hit", extra={"similarity": round(hit.similarity, 4)})
+    return {
+        "cache_eligible": True,
+        "cache_hit": CacheHit(
+            entry_id=str(hit.id), similarity=hit.similarity, saved_usd=hit.source_cost_usd
+        ),
+        "draft": SqlDraft(
+            sql=hit.sql,
+            explanation="This SQL answered the same question before; it ran again now.",
+            tables_used=list(hit.tables),
+        ),
+    }
+
+
+def _hit_is_visible(sql: str, state: AgentState, runtime: Runtime[AgentContext]) -> bool:
+    """True if this user may be shown a cached hit's SQL (audit QM-03): every table it reads is
+    one of theirs, and, when their personal data is masked, the PII guard would let it run.
+
+    The same rules as a learned example (`_with_learned`). The tables are read from the SQL
+    itself, not the entry's saved list. run_sql still validates the hit in full before it runs.
+    """
+    try:
+        tables = tables_read(sql)
+    except UnsafeSqlError:
+        return False
+    guard = runtime.context.pii_guard
+    return tables <= set(state["table_names"]) and (guard is None or guard.allows(sql))
+
+
+def _after_retrieve(state: AgentState) -> str:
+    return "run_sql" if state.get("cache_hit") is not None else "generate_sql"
+
+
+def _route(
+    state: AgentState, runtime: Runtime[AgentContext], tables: Sequence[str]
+) -> Route | None:
+    """9.3: easy or hard, from the question and the tables just picked; None when this run has
+    no small model (an own key, or ROUTER_SMALL_MODEL unset)."""
+    if runtime.context.llm_small is None:
+        return None
+    return route(state["question"], history=state.get("history", []), tables=tables)
 
 
 def _generate_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
     """Question + schema + the conversation so far → the LLM's SQL draft (not trusted yet)."""
     draft = generate_sql(
-        runtime.context.llm,
+        runtime.context.llm_for("generate_sql", easy=state.get("route") == "easy"),
         schema_text=state["schema_text"],
-        question=state["question"],
+        question=_sql_question(state, runtime),
         history=state.get("history", []),
         examples=state.get("examples", []),
     )
-    return {"draft": draft}
+    return {"draft": draft, "cache_refused": False}
+
+
+def _sql_question(state: AgentState, runtime: Runtime[AgentContext]) -> str:
+    """The question as the SQL prompts get it: for a "Why did it change?" run (7.2), with what
+    the breakdown needs added. The state keeps the question as the user saw it (history, audit)."""
+    change = runtime.context.change
+    question = state["question"]
+    return question if change is None else change_question(question, change)
 
 
 def _after_generate(state: AgentState) -> str:
@@ -203,9 +349,16 @@ def _run_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
                     query,
                     timeout_seconds=settings.query_timeout_seconds,
                     row_scope=runtime.context.row_scope,  # 5.3: the database filters the rows
+                    cost_limits=cost_limits(settings),  # 9.4: refuse a far too heavy query
+                    max_bytes=settings.max_result_bytes,  # QM-01: stop a huge result
                 )
             )
     except FIXABLE_ERRORS as exc:
+        if state.get("cache_hit") is not None:
+            # 9.2: the reused SQL doesn't pass today (a table hidden since, too heavy...): not
+            # this user's mistake, nor the LLM's. Forget the hit and write SQL as usual.
+            logger.info("cached sql refused", extra={"error": type(exc).__name__})
+            return {"cache_hit": None, "cache_refused": True, "needs_repair": False}
         attempt = failed_attempt(sql, exc)
         logger.info(
             "sql attempt failed",
@@ -228,6 +381,8 @@ def _run_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
 
 def _after_run(state: AgentState, runtime: Runtime[AgentContext]) -> str:
     """Where to go after run_sql: check the result, try again, or stop."""
+    if state.get("cache_refused"):  # 9.2: the reused SQL failed its checks: write new SQL
+        return "generate_sql"
     if not state["needs_repair"]:
         return "check_result"
     if _tries_left(state, runtime):
@@ -238,9 +393,15 @@ def _after_run(state: AgentState, runtime: Runtime[AgentContext]) -> str:
 
 
 def _check_result(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
-    """Look for signs the result is wrong. Empty or duplicated rows get one repair."""
-    warnings = check_result(require(state.get("result"), "result"))
-    retryable = [w for w in warnings if w.code in RETRY_CODES]
+    """Look for signs the result is wrong. Empty or duplicated rows get one repair, and so does
+    a "Why did it change?" result that isn't shaped like the breakdown's columns (7.2)."""
+    result = require(state.get("result"), "result")
+    warnings = check_result(result)
+    change = runtime.context.change
+    problem = shape_problem(result) if change is not None else None
+    if problem is not None:
+        warnings = [*warnings, SanityWarning(code="change_shape", message=problem, detail=problem)]
+    retryable = [w for w in warnings if w.code in RETRY_CODES or w.code == "change_shape"]
     already_retried = any(a.error_kind == "suspicious" for a in state.get("attempts", []))
     # The query that just ran isn't an attempt yet: it would become one, so count it.
     if retryable and not already_retried and _tries_left(state, runtime, pending=1):
@@ -266,14 +427,15 @@ def _repair_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState
     failed because a table was left out, it's now in view.
     """
     draft = repair_sql(
-        runtime.context.llm,
+        runtime.context.llm_for("repair_sql"),
         schema_text=state.get("repair_schema_text") or state["schema_text"],
-        question=state["question"],
+        question=_sql_question(state, runtime),
         failed=state["attempts"],
         history=state.get("history", []),
         examples=state.get("examples", []),
     )
-    return {"draft": draft}
+    # 9.2: a repaired query is the LLM's, not the cached one any more.
+    return {"draft": draft, "cache_hit": None}
 
 
 def _after_repair(state: AgentState) -> str:
@@ -289,8 +451,11 @@ def _after_repair(state: AgentState) -> str:
 def _summarize(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
     """Rows → a plain-language answer, checked against the data (or the templated answer)."""
     result = require(state.get("result"), "result")
-    if runtime.context.summarize_answer:
-        answer = summarize(runtime.context.llm, question=state["question"], result=result)
+    # 9.2: a cache hit is answered by the template: a hit costs no LLM call at all.
+    if runtime.context.summarize_answer and state.get("cache_hit") is None:
+        answer = summarize(
+            runtime.context.llm_for("summarize"), question=state["question"], result=result
+        )
     else:
         answer = AnswerSummary(text=fallback_answer(result), from_llm=False)
     return {"answer": answer}
@@ -336,6 +501,10 @@ def failed_attempt(sql: str, exc: Exception) -> SqlAttempt:
     """Record a fixable failure: a message for people, a detail for the LLM."""
     if isinstance(exc, UnsafeSqlError):
         return SqlAttempt(sql=sql, error_kind="unsafe", message=exc.reason, detail=exc.reason)
+    if isinstance(exc, QueryTooHeavyError):  # before its parent, QueryExecutionError
+        return SqlAttempt(sql=sql, error_kind="too_heavy", message=str(exc), detail=exc.detail)
+    if isinstance(exc, ResultTooLargeError):  # QM-01, also before its parent
+        return SqlAttempt(sql=sql, error_kind="too_large", message=str(exc), detail=exc.detail)
     if isinstance(exc, QueryExecutionError):
         return SqlAttempt(sql=sql, error_kind="db_error", message=str(exc), detail=exc.detail)
     return SqlAttempt(sql=sql, error_kind="timeout", message=str(exc), detail=str(exc))

@@ -4,7 +4,8 @@ import { useSyncExternalStore } from 'react'
 export type ThemeChoice = 'dark' | 'light' | 'system'
 export type Theme = 'dark' | 'light'
 
-// index.html reads the same key before the first paint (keep the two in sync).
+// public/theme.js (loaded by index.html) reads the same key before the first paint (keep the two
+// in sync).
 export const THEME_STORAGE_KEY = 'querymind-theme'
 const LIGHT_QUERY = '(prefers-color-scheme: light)'
 

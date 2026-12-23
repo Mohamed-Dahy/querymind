@@ -1,0 +1,74 @@
+# Dependabot (audit QM-31): once a week it opens pull requests that update our dependencies, so a
+# fixed security bug reaches us without anyone having to look. It reads this file only on the
+# default branch (main). Each PR runs CI like any other; nothing is merged without a person.
+#
+# - Minor and patch updates come grouped, one PR per ecosystem a week; a major update gets its own
+#   PR, because it can break things.
+# - cooldown: a release must be 7 days old before it is proposed. Most poisoned releases (a stolen
+#   publisher account) are found and pulled within days.
+# - Not here: the pgvector/pgvector image. It is pinned in both compose files and in the `services:`
+#   of ci.yml and evals.yml, which no ecosystem updates, and a Postgres major needs a data move.
+#   Update it by hand, in all four places.
+version: 2
+updates:
+  # Python: pyproject.toml and uv.lock together (CI runs `uv sync --locked`).
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # The web UI: package.json and package-lock.json.
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      web:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # The actions in .github/workflows/: updates the commit SHA and its `# vX.Y.Z` comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: ci
+
+  # The base images of the two Dockerfiles (the API at /, the web at /web).
+  - package-ecosystem: docker
+    directories: [/, /web]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      images:
+        update-types: [minor, patch]
+    ignore:
+      # Python stays 3.12 (pyproject.toml: >=3.12,<3.13); Dependabot counts 3.12 -> 3.13 as minor.
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      # Node follows web/.nvmrc (22), which CI's setup-node reads: change both by hand.
+      - dependency-name: node
+        update-types: [version-update:semver-major]
+    commit-message:
+      prefix: chore
+      include: scope

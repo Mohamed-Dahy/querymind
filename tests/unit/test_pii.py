@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from querymind.agent import pipeline as pipeline_module
+from querymind.agent.events import SqlEvent
 from querymind.agent.pipeline import Pipeline
 from querymind.agent.prompts.summarize import MASKED_NOTE
 from querymind.agent.sanity import check_result
@@ -24,6 +25,7 @@ from querymind.agent.schemas import AnswerSource, AskResult, FewShotExample, Sql
 from querymind.api.main import create_app
 from querymind.api.onboarding import DictionaryEdit, TableEdit, apply_edit
 from querymind.auth.tokens import AuthUser
+from querymind.cache.answer_cache import MemoryAnswerCache
 from querymind.config import Settings
 from querymind.db.executor import QueryResult
 from querymind.db.schema import Column, SchemaInfo, Table
@@ -184,13 +186,91 @@ def test_what_cant_be_checked_is_refused_not_trusted() -> None:
         GUARD.plan(checked(sql))
 
 
-def test_a_query_without_personal_tables_skips_the_check() -> None:
+def test_a_query_without_personal_tables_is_only_checked_for_its_columns() -> None:
+    # Nothing to refuse or mask (a recursive CTE too), but the result's columns are known, so a
+    # column the database added since shows up (audit QM-04, below).
     sql = (
         "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) "
         "SELECT n FROM r"
     )
-    assert GUARD.plan(checked(sql)) is NO_MASK
-    assert GUARD.plan(checked("SELECT product_name FROM products ORDER BY unit_price")) is NO_MASK
+    assert GUARD.plan(checked(sql)) == MaskPlan(columns=("n",))
+    by_price = GUARD.plan(checked("SELECT product_name FROM products ORDER BY unit_price"))
+    assert by_price == MaskPlan(columns=("product_name",))
+
+
+# --- Audit QM-04: columns added to the database since its schema was read ----------------------
+
+PRODUCTS = ["product_id", "product_name", "unit_price"]
+WITH_EMAIL = [*PRODUCTS, "supplier_email"]  # added to the database after the schema was read
+
+
+def test_a_column_added_since_the_schema_was_read_masks_the_whole_result() -> None:
+    plan = GUARD.plan(checked("SELECT * FROM products"))
+    assert plan == MaskPlan(columns=tuple(PRODUCTS))
+
+    masked = plan.apply(result(WITH_EMAIL, [1, "Chai", 18, "anna@supplier.example"]))
+
+    assert masked.rows == [[MASK] * 4] and masked.masked_columns == [0, 1, 2, 3]
+
+
+def test_a_plan_that_masks_nothing_is_compared_too() -> None:
+    # Reads `orders` (it has a personal column) but selects none of it: nothing to mask. Before
+    # QM-04 such a plan was never compared with the result, so `p.*` with a new column passed.
+    sql = "SELECT o.order_id, p.* FROM orders AS o JOIN products AS p ON p.product_id = o.order_id"
+    plan = GUARD.plan(checked(sql))
+    assert plan.masked == frozenset() and plan.columns == ("order_id", *PRODUCTS)
+    added = result(["order_id", *WITH_EMAIL], [1, 1, "Chai", 18, "anna@supplier.example"])
+    assert plan.apply(added).masked_columns == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.parametrize(
+    ("sql", "columns"),
+    [
+        ("SELECT * FROM products", PRODUCTS),
+        (
+            "SELECT product_name AS name, round(unit_price) AS price, count(*) "
+            "FROM products GROUP BY 1, 2",
+            ["name", "price", "count"],  # Postgres names count(*) "count"; sqlglot _col_2
+        ),
+        ("SELECT p.product_id, upper(p.product_name) FROM products AS p", ["product_id", "upper"]),
+    ],
+)
+def test_the_columns_the_schema_knows_are_left_alone(sql: str, columns: list[str]) -> None:
+    returned = result(columns, list(range(len(columns))))
+    assert GUARD.plan(checked(sql)).apply(returned) == returned
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT supplier_email FROM products",
+        "SELECT p.supplier_email AS e FROM products AS p",  # renamed
+        "SELECT product_name FROM products WHERE supplier_email LIKE 'a%'",  # a yes/no oracle
+        "SELECT count(*) FROM products WHERE upper(supplier_email)::int > 0",  # an error oracle
+        "SELECT * FROM products AS p WHERE p.supplier_email IS NOT NULL",
+        "SELECT (SELECT max(p.supplier_email) FROM products AS q) FROM products AS p",
+    ],
+)
+def test_a_column_the_saved_schema_doesnt_know_is_refused(sql: str) -> None:
+    with pytest.raises(UnsafeSqlError, match="re-test the connection"):
+        GUARD.plan(checked(sql))
+
+
+def test_a_query_sqlglot_cant_resolve_is_masked_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sqlglot.optimizer.qualify
+
+    def cannot(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("not supported")
+
+    monkeypatch.setattr(sqlglot.optimizer.qualify, "qualify", cannot)
+    plan = GUARD.plan(checked("SELECT product_name FROM products"))
+    assert plan.mask_all
+    assert plan.apply(result(["product_name"], ["Chai"])).rows == [[MASK]]
+
+
+def test_a_user_whose_data_isnt_masked_has_nothing_checked() -> None:
+    returned = result(WITH_EMAIL, [1, "Chai", 18, "anna@supplier.example"])
+    assert NO_MASK.apply(returned) == returned
 
 
 def test_flags_on_columns_that_dont_exist_are_ignored() -> None:
@@ -330,7 +410,7 @@ BY_NAME = SqlDraft(
 ROWS = result(["company_name", "contact_name"], ["Alfreds Futterkiste", "Maria Anders"])
 
 
-def shop_pipeline(*responses: Any) -> tuple[Pipeline, FakeLLMProvider]:
+def shop_pipeline(*responses: Any, **options: Any) -> tuple[Pipeline, FakeLLMProvider]:
     """A saved database (5.11) with no dictionary: its personal columns are guessed by name."""
     settings = Settings.model_validate(
         {
@@ -349,7 +429,8 @@ def shop_pipeline(*responses: Any) -> tuple[Pipeline, FakeLLMProvider]:
     )
     llm = FakeLLMProvider(list(responses))
     source = AnswerSource(database="shop", description="")
-    return Pipeline(llm=llm, settings=settings, connect=MagicMock(), source=source), llm
+    pipeline = Pipeline(llm=llm, settings=settings, connect=MagicMock(), source=source, **options)
+    return pipeline, llm
 
 
 @pytest.fixture
@@ -387,6 +468,47 @@ def test_an_admin_on_the_same_pipeline_sees_everything(shop: StubExecutor) -> No
     assert reply.result.masked_columns == []
     assert "Maria Anders" in llm.calls[0].prompt  # the sample row
     assert PERSONAL_HEADER not in llm.calls[0].prompt
+
+
+def test_a_cached_answer_a_masked_user_may_not_run_is_never_shown(shop: StubExecutor) -> None:
+    # Audit QM-03: an admin's answer filters on a personal value. For a masked user that SQL is
+    # refused, so the hit is dropped before its SQL (with "Maria Anders" in it) is streamed.
+    cache = MemoryAnswerCache()
+    question = "Which customer has Maria Anders?"
+    admin, _ = shop_pipeline(BY_NAME, answer_cache=cache)
+    assert isinstance(admin.ask(question, summarize_answer=False), AskResult)
+    assert len(cache.entries) == 1
+
+    masked, llm = shop_pipeline(CONTACTS, answer_cache=cache)
+    events = list(masked.stream(question, mask_pii=True, summarize_answer=False))
+
+    tries = [e.sql for e in events if isinstance(e, SqlEvent)]
+    assert tries == [CONTACTS.sql]  # only the LLM's own draft
+    assert len(llm.calls) == 1
+
+
+STAR = SqlDraft(sql="SELECT * FROM products", explanation="All products.", tables_used=["products"])
+ADDED = result(WITH_EMAIL, [1, "Chai", 18, "anna@supplier.example"])
+
+
+def test_a_viewer_gets_a_new_column_masked_and_an_admin_doesnt(shop: StubExecutor) -> None:
+    # Audit QM-04, end to end: the database got supplier_email after its schema was read.
+    shop.replies.extend([ADDED, ADDED])
+    viewer, _ = shop_pipeline(STAR)
+    admin, _ = shop_pipeline(STAR)
+
+    seen = viewer.ask("All products?", mask_pii=True, summarize_answer=False)
+    boss = admin.ask("All products?", summarize_answer=False)
+
+    assert isinstance(seen, AskResult) and seen.result.rows == [[MASK] * 4]
+    assert isinstance(boss, AskResult) and boss.result.rows == ADDED.rows
+
+
+def test_a_rerun_masks_a_new_column_too(shop: StubExecutor) -> None:
+    shop.replies.append(ADDED)
+    pipeline, _ = shop_pipeline()
+    rerun = pipeline.rerun("All products?", STAR.sql, mask_pii=True)
+    assert rerun.rows == [[MASK] * 4]
 
 
 def test_a_query_filtering_on_personal_data_is_repaired_never_run(shop: StubExecutor) -> None:

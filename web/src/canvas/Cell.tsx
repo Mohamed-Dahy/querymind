@@ -2,7 +2,7 @@ import { CornerDownRight } from 'lucide-react'
 import { lazy, Suspense } from 'react'
 
 import type { RerunResult } from '@/api/conversations'
-import type { TraceEvent } from '@/api/stream'
+import type { ChangeRequest, TraceEvent } from '@/api/stream'
 import { ChannelBar } from '@/components/Instrument'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -12,8 +12,10 @@ import { DrawPath, Reveal } from '@/motion'
 import { AgentRail } from './AgentRail'
 import { ClarificationCell } from './ClarificationCell'
 import { ErrorCell } from './ErrorCell'
+import { FeedbackButtons } from './FeedbackButtons'
 import { RefusalCell } from './RefusalCell'
 import { SaveQuestionButton } from './SaveQuestionButton'
+import { WatchActions } from './WatchActions'
 import type { Cell as CellData } from './state'
 
 // Loaded with the first answer, not with the page: the tabs and tooltip it uses (Radix) then stay
@@ -34,8 +36,8 @@ type CellProps = {
   parentQuestion: string | undefined
   /** A question is running in this conversation: anything that would ask another one waits. */
   busy: boolean
-  /** Asks a question that continues from this cell. */
-  onAsk: (question: string, parentId: string) => void
+  /** Asks a question that continues from this cell (`change`: a "Why did it change?", 7.2). */
+  onAsk: (question: string, parentId: string, change?: ChangeRequest) => void
   /** Runs this failed cell's question again, in place. */
   onRetry: (cellId: string) => void
   /** Puts this cell's question back in the composer, to change it. */
@@ -187,6 +189,8 @@ function CellBody({
             reply={reply}
             saved={cell.saved}
             onRerun={(result) => onRerun(cell.id, result)}
+            busy={busy}
+            onExplainChange={(change, question) => onAsk(question, cell.id, change)}
             actions={
               <>
                 {/* Every cell has this button, so the description says which question it is for. */}
@@ -202,6 +206,14 @@ function CellBody({
                 {standalone !== null && (
                   <SaveQuestionButton cellId={cell.id} question={standalone} />
                 )}
+                {/* 8.1: a fresh answer carries its saved turn; a reopened one has it from history. */}
+                <WatchActions reply={reply} turn={reply.turn ?? cell.saved?.n} cellId={cell.id} />
+                {/* 9.5: 👍/👎 on the saved turn, for an admin to review. */}
+                <FeedbackButtons
+                  conversationId={reply.conversation_id}
+                  turn={reply.turn ?? cell.saved?.n}
+                  cellId={cell.id}
+                />
               </>
             }
           />

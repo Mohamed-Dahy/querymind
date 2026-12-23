@@ -21,6 +21,7 @@ from querymind.agent.schemas import Confidence, ConfidenceLevel, SanityWarning, 
 
 REPAIR_POINTS = 1
 WARNING_POINTS = 2
+NOT_DOUBTS = frozenset({"heavy_query"})  # warnings shown to the user that don't lower confidence
 TRUNCATED_POINTS = 1
 SELF_ASSESSMENT_POINTS: dict[ConfidenceLevel, int] = {"high": 0, "medium": 1, "low": 2}
 MEDIUM_FROM = 1  # this many points or more = medium
@@ -41,12 +42,14 @@ def score_confidence(
     """
     points = 0
     reasons: list[str] = []
-    repairs = [a for a in failed_attempts if a.error_kind != "suspicious" or not warnings]
+    # A heavy query (9.4) may be slow, not wrong: it doesn't count as a doubt.
+    doubts = [w for w in warnings if w.code not in NOT_DOUBTS]
+    repairs = [a for a in failed_attempts if a.error_kind != "suspicious" or not doubts]
     if repairs:
         points += REPAIR_POINTS * len(repairs)
         plural = "s" if len(repairs) > 1 else ""
         reasons.append(f"It needed {len(repairs)} repair{plural} to get this result.")
-    for warning in warnings:
+    for warning in doubts:
         points += WARNING_POINTS
         reasons.append(warning.message)
     if truncated:

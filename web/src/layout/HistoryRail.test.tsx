@@ -3,10 +3,12 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setSession } from '@/api/session'
 import { answer } from '@/mocks/fixtures'
 import { addSavedQuestion, recordTurn } from '@/mocks/conversations'
 import { apiError, SAVED_QUESTIONS_URL } from '@/mocks/handlers'
 import { server } from '@/mocks/server'
+import { mockSession } from '@/mocks/session'
 import { renderApp } from '@/test/render'
 
 import { UNDO_MS } from './useDeleteWithUndo'
@@ -205,6 +207,89 @@ describe('HistoryRail', () => {
     await waitFor(() =>
       expect(localStorage.getItem('querymind-mock-conversations')).not.toContain(id),
     )
+  })
+
+  describe('a token that expired during the Undo (audit QM-29)', () => {
+    /** The fake API refuses the old token as expired; any other goes on to the usual handler. */
+    function expire(token: string) {
+      server.use(
+        http.delete(`${LIST_URL}/:id`, ({ request }) =>
+          request.headers.get('Authorization') === `Bearer ${token}`
+            ? apiError('not_authenticated')
+            : undefined,
+        ),
+      )
+    }
+
+    /** Every DELETE's Authorization header, in order. */
+    function deleteTokens() {
+      const sent: (string | null)[] = []
+      server.events.on('request:start', ({ request }) => {
+        if (request.method === 'DELETE') sent.push(request.headers.get('Authorization'))
+      })
+      return sent
+    }
+
+    afterEach(() => server.events.removeAllListeners())
+
+    it('nobody renewed it yet: the delete is sent again with the renewed one, and goes', async () => {
+      const id = saved('Sales per category?')
+      setSession({ ...mockSession, accessToken: 'expired-token' })
+      expire('expired-token')
+      const sent = deleteTokens()
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      renderApp('/')
+
+      await user.click(
+        await within(history()).findByRole('button', { name: 'Delete “Sales per category?”' }),
+      )
+      await act(() => vi.advanceTimersByTimeAsync(UNDO_MS))
+
+      await waitFor(() =>
+        expect(localStorage.getItem('querymind-mock-conversations')).not.toContain(id),
+      )
+      expect(sent).toEqual(['Bearer expired-token', 'Bearer mock-access-token'])
+      expect(screen.queryByText("You're logged out.")).toBeNull()
+      expect(within(history()).queryByRole('link', { name: 'Sales per category?' })).toBeNull()
+    })
+
+    it('renewed during the Undo: the delete goes once, with the new one', async () => {
+      const id = saved('Sales per category?')
+      setSession({ ...mockSession, accessToken: 'expired-token' })
+      expire('expired-token')
+      const sent = deleteTokens()
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      renderApp('/')
+
+      await user.click(
+        await within(history()).findByRole('button', { name: 'Delete “Sales per category?”' }),
+      )
+      // Another request got a 401 and refreshed: same workspace, a new token.
+      act(() => setSession({ ...mockSession, accessToken: 'renewed-token' }))
+      await act(() => vi.advanceTimersByTimeAsync(UNDO_MS))
+
+      await waitFor(() =>
+        expect(localStorage.getItem('querymind-mock-conversations')).not.toContain(id),
+      )
+      expect(sent).toEqual(['Bearer renewed-token'])
+    })
+
+    it('closing the page sends it with the current token too', async () => {
+      saved('Sales per category?')
+      const sent = deleteTokens()
+      const user = userEvent.setup()
+      renderApp('/')
+
+      await user.click(
+        await within(history()).findByRole('button', { name: 'Delete “Sales per category?”' }),
+      )
+      act(() => setSession({ ...mockSession, accessToken: 'renewed-token' }))
+      window.dispatchEvent(new Event('pagehide'))
+
+      await waitFor(() => expect(sent).toEqual(['Bearer renewed-token']))
+    })
   })
 
   it('deleting the open conversation goes to an empty canvas', async () => {

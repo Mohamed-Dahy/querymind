@@ -5,6 +5,7 @@ Skipped without them, because history is optional. CI sets them, so CI always ru
 """
 
 import random
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -13,10 +14,11 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+import setup_app_db
 from cryptography.fernet import Fernet
 from psycopg import errors
 from pydantic import SecretStr
-from setup_app_db import SCHEMA, set_up
+from setup_app_db import LATER_INDEXES, SCHEMA, build_indexes, set_up, validate_pending
 
 from querymind.config import Settings
 from querymind.db.connection import connect_app
@@ -49,6 +51,9 @@ APP_TABLES = (
     "secrets",  # 5.7: encrypted, but the agent must not even see the tokens
     "llm_keys",  # 5.8
     "connections",  # 5.9
+    "watches",  # 8.1: holds SQL and schedules
+    "inbox",  # 8.1
+    "email_checks",  # 8.3: hashes of email check links
 )
 REPLY = {
     "kind": "answer",
@@ -181,6 +186,191 @@ def test_setup_can_run_again_and_keeps_what_is_saved(
         admin.rollback()
 
     assert row == (1,)
+
+
+def test_setup_moves_an_older_database_to_the_per_workspace_indexes(settings: Settings) -> None:
+    """Audit QM-05: CREATE INDEX IF NOT EXISTS keeps an index of the same name as it was, so the
+    new ones have new names. A database set up before them (rebuilt here, then rolled back) gets
+    them, and loses the per-user ones, when the setup runs again."""
+    if settings.app_db_user is None or settings.app_db_password is None:
+        pytest.skip("APP_DB_USER isn't set: no app storage (see .env.example)")
+    with psycopg.connect(settings.admin_conninfo()) as admin:
+        admin.execute(f"DROP INDEX {SCHEMA}.saved_questions_wording_per_owner")
+        admin.execute(f"DROP INDEX {SCHEMA}.conversations_per_owner")
+        admin.execute(
+            f"CREATE UNIQUE INDEX saved_questions_wording_per_user "
+            f"ON {SCHEMA}.saved_questions (user_id, md5(question))"
+        )
+        admin.execute(
+            f"CREATE INDEX conversations_per_user "
+            f"ON {SCHEMA}.conversations (user_id, pinned DESC, updated_at DESC)"
+        )
+        set_up(
+            admin,
+            db_name=settings.postgres_db,
+            user=settings.app_db_user,
+            password=settings.app_db_password.get_secret_value(),
+        )
+        found = admin.execute(
+            "SELECT indexname, indexdef FROM pg_indexes "
+            "WHERE schemaname = %s AND indexname = ANY(%s)",
+            (
+                SCHEMA,
+                [
+                    "saved_questions_wording_per_user",
+                    "conversations_per_user",
+                    "saved_questions_wording_per_owner",
+                    "conversations_per_owner",
+                ],
+            ),
+        ).fetchall()
+        admin.rollback()
+
+    indexes: dict[str, str] = dict(found)
+    assert set(indexes) == {"saved_questions_wording_per_owner", "conversations_per_owner"}
+    assert "(user_id, workspace_id, md5(question))" in indexes["saved_questions_wording_per_owner"]
+    assert (
+        "(user_id, workspace_id, pinned DESC, updated_at DESC)"
+        in (indexes["conversations_per_owner"])
+    )
+
+
+# --- Setup on a live database (audit QM-23) -----------------------------------------------------
+
+
+def _set_up(admin: psycopg.Connection, settings: Settings) -> None:
+    if settings.app_db_user is None or settings.app_db_password is None:
+        pytest.skip("APP_DB_USER isn't set: no app storage (see .env.example)")
+    set_up(
+        admin,
+        db_name=settings.postgres_db,
+        user=settings.app_db_user,
+        password=settings.app_db_password.get_secret_value(),
+    )
+
+
+_ACTION_CHECK = (
+    "SELECT oid, convalidated FROM pg_constraint "
+    f"WHERE conrelid = '{SCHEMA}.audit_log'::regclass AND conname = 'audit_log_action_check'"
+)
+
+
+def test_a_rerun_with_the_same_actions_leaves_the_audit_check_alone(settings: Settings) -> None:
+    # Re-adding it would read every audit line under a lock that stops the app's reads.
+    with psycopg.connect(settings.admin_conninfo()) as admin:
+        before = admin.execute(_ACTION_CHECK).fetchone()
+        _set_up(admin, settings)
+        after = admin.execute(_ACTION_CHECK).fetchone()
+        admin.rollback()
+
+    assert before is not None and before[1] is True
+    assert after == before  # the same constraint (same oid), still validated
+
+
+def test_a_new_action_list_is_added_not_valid_then_checked_after(settings: Settings) -> None:
+    with psycopg.connect(settings.admin_conninfo()) as admin:
+        # An older database: a shorter list (NOT VALID here only so existing lines don't fail).
+        admin.execute(
+            f"ALTER TABLE {SCHEMA}.audit_log DROP CONSTRAINT audit_log_action_check, "
+            "ADD CONSTRAINT audit_log_action_check CHECK (action IN ('ask', 'login')) NOT VALID"
+        )
+        _set_up(admin, settings)
+        replaced = admin.execute(_ACTION_CHECK).fetchone()
+        validated = validate_pending(admin)
+        checked = admin.execute(_ACTION_CHECK).fetchone()
+        admin.rollback()
+
+    assert replaced is not None and replaced[1] is False  # new lines checked, old ones not yet
+    assert validated == ["audit_log_action_check"]
+    assert checked is not None and checked[1] is True
+
+
+def test_a_table_in_use_stops_setup_in_lock_timeout_not_later(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(setup_app_db, "LOCK_TIMEOUT", "300ms")
+    with (
+        psycopg.connect(settings.admin_conninfo()) as reader,
+        psycopg.connect(settings.admin_conninfo()) as admin,
+    ):
+        # A request still reading memberships (its transaction is open): setup's ALTER TABLE
+        # needs the lock that excludes readers, so it must wait for this one.
+        reader.execute(f"SELECT count(*) FROM {SCHEMA}.memberships").fetchone()
+        started = time.monotonic()
+        with pytest.raises(errors.LockNotAvailable):
+            _set_up(admin, settings)
+        waited = time.monotonic() - started
+        admin.rollback()
+        reader.rollback()
+
+    assert waited < 3  # gave up after 300 ms, not when the reader finished (never, here)
+
+
+def test_an_older_database_moves_learned_examples_to_the_hashed_wording(
+    settings: Settings,
+) -> None:
+    # Audit QM-22: the unique constraint on the raw question is replaced by one on its md5.
+    with psycopg.connect(settings.admin_conninfo()) as admin:
+        admin.execute(f"DROP INDEX {SCHEMA}.learned_examples_wording")
+        admin.execute(
+            f"ALTER TABLE {SCHEMA}.learned_examples ADD CONSTRAINT "
+            "learned_examples_workspace_id_connection_id_question_key "
+            "UNIQUE NULLS NOT DISTINCT (workspace_id, connection_id, question)"
+        )
+        _set_up(admin, settings)
+        constraints = admin.execute(
+            "SELECT conname FROM pg_constraint "
+            f"WHERE conrelid = '{SCHEMA}.learned_examples'::regclass AND contype = 'u'"
+        ).fetchall()
+        index = admin.execute(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = %s AND indexname = %s",
+            (SCHEMA, "learned_examples_wording"),
+        ).fetchone()
+        admin.rollback()
+
+    assert constraints == []
+    assert index is not None
+    assert "(workspace_id, connection_id, md5(question)) NULLS NOT DISTINCT" in index[0]
+
+
+_INDEX_STATE = (
+    "SELECT c.relname, i.indisvalid FROM pg_index AS i JOIN pg_class AS c ON c.oid = i.indexrelid "
+    "WHERE c.relnamespace = %s::regnamespace AND c.relname = ANY(%s)"
+)
+_LATER_NAMES = [name for name, _target in LATER_INDEXES]
+
+
+def test_the_later_indexes_are_there_and_valid(
+    settings: Settings, store: ConversationStore
+) -> None:
+    # CI ran data/setup_app_db.py before the tests: its last step builds them (audit QM-19-21).
+    with psycopg.connect(settings.admin_conninfo()) as admin:
+        found: dict[str, bool] = dict(
+            admin.execute(_INDEX_STATE, (SCHEMA, _LATER_NAMES)).fetchall()
+        )
+
+    assert found == dict.fromkeys(_LATER_NAMES, True)
+
+
+def test_a_missing_or_half_built_index_is_built_again(
+    settings: Settings, store: ConversationStore
+) -> None:
+    with psycopg.connect(settings.admin_conninfo(), autocommit=True) as admin:
+        admin.execute(f"DROP INDEX {SCHEMA}.inbox_per_watch")
+        # What a CREATE INDEX CONCURRENTLY that failed half-way leaves (superuser only).
+        admin.execute(
+            "UPDATE pg_index SET indisvalid = false WHERE indexrelid = %s::regclass",
+            (f"{SCHEMA}.audit_log_per_user",),
+        )
+        built = build_indexes(admin)
+        again = build_indexes(admin)
+        found: dict[str, bool] = dict(
+            admin.execute(_INDEX_STATE, (SCHEMA, _LATER_NAMES)).fetchall()
+        )
+
+    assert built == ["inbox_per_watch", "audit_log_per_user"]  # in LATER_INDEXES' order
+    assert again == []  # nothing left to do
+    assert found == dict.fromkeys(_LATER_NAMES, True)
 
 
 # --- Rows stay out ------------------------------------------------------------------------------
@@ -425,6 +615,67 @@ def test_lists_and_saved_questions_are_per_user(
     # The same words, saved by someone else, are their own row.
     theirs = store.add_saved_question(mine.question, owner=other_owner)
     assert theirs.id != mine.id
+
+
+# --- One user, two workspaces (audit QM-05) -----------------------------------------------------
+# `owner_elsewhere` is the same person in another workspace: what they see there after switching,
+# or after an admin removed them from the first one. Nothing of the first workspace.
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_your_own_conversation_from_another_workspace_reads_as_missing(
+    store: ConversationStore,
+    owner: Owner,
+    owner_elsewhere: Owner,
+    conversation: UUID,
+    action: Any,
+) -> None:
+    save(store, owner, conversation)
+
+    with pytest.raises(ConversationNotFoundError):
+        action(store, owner_elsewhere, conversation)
+    assert store.get(conversation, owner=owner).saved_turns  # still there, untouched
+
+
+def test_a_conversation_from_another_workspace_is_never_taken_as_new(
+    store: ConversationStore, owner: Owner, owner_elsewhere: Owner, conversation: UUID
+) -> None:
+    # Taken as new, a follow-up there would load this conversation's turns as the agent's memory.
+    save(store, owner, conversation)
+
+    assert store.database_of(conversation, owner=owner) == (True, None)
+    with pytest.raises(ConversationNotFoundError):
+        store.database_of(conversation, owner=owner_elsewhere)
+    assert store.database_of(uuid4(), owner=owner_elsewhere) == (False, None)  # a new id is new
+
+
+def test_a_turn_cant_be_added_from_another_workspace(
+    store: ConversationStore, owner: Owner, owner_elsewhere: Owner, conversation: UUID
+) -> None:
+    save(store, owner, conversation)
+
+    # A 404 like a stranger's id, not the 409 "about another database" of your own conversation.
+    with pytest.raises(ConversationNotFoundError):
+        save(store, owner_elsewhere, conversation, "Follow-up from elsewhere")
+    assert len(store.get(conversation, owner=owner).saved_turns) == 1
+
+
+def test_lists_and_saved_questions_are_per_workspace(
+    store: ConversationStore, owner: Owner, owner_elsewhere: Owner, conversation: UUID
+) -> None:
+    table = f"table_{uuid4().hex}"
+    save_using(store, owner, conversation, "Top customers?", [table])
+    mine = store.add_saved_question(f"Mine? {uuid4()}", owner=owner)
+
+    assert store.list_conversations(owner=owner_elsewhere, limit=100) == ([], False)
+    assert store.recent_questions_using(table, limit=5, owner=owner_elsewhere) == []
+    assert store.list_saved_questions(owner=owner_elsewhere) == []
+    store.remove_saved_question(mine.id, owner=owner_elsewhere)  # not this workspace's: kept
+    assert mine.id in {q.id for q in store.list_saved_questions(owner=owner)}
+    # The same words saved in the other workspace are a row of their own (the unique index).
+    there = store.add_saved_question(mine.question, owner=owner_elsewhere)
+    assert there.id != mine.id
+    assert [q.id for q in store.list_saved_questions(owner=owner_elsewhere)] == [there.id]
 
 
 def test_an_owner_has_to_be_a_real_account(store: ConversationStore, conversation: UUID) -> None:

@@ -72,3 +72,20 @@ def owner(settings: Settings) -> Iterator[Owner]:
 def other_owner(settings: Settings) -> Iterator[Owner]:
     """Someone else, for "can't see another user's rows"."""
     yield from _throwaway_owner(settings)
+
+
+@pytest.fixture
+def owner_elsewhere(settings: Settings, owner: Owner) -> Iterator[Owner]:
+    """The same user as `owner`, in a second workspace of their own (audit QM-05): what they see
+    there after switching, or after being removed from the first one. Only the workspace row is
+    needed (the store's foreign keys); it is deleted again afterwards, with anything saved in it."""
+    with connect_app(settings) as conn:
+        row = conn.execute(
+            "INSERT INTO querymind_app.workspaces (name) VALUES ('Elsewhere') RETURNING id"
+        ).fetchone()
+    assert row is not None
+    try:
+        yield Owner(user_id=owner.user_id, workspace_id=row[0])
+    finally:
+        with connect_app(settings) as conn:
+            conn.execute("DELETE FROM querymind_app.workspaces WHERE id = %s", (row[0],))

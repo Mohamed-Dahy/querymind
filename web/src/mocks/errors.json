@@ -15,6 +15,14 @@
     "status": 502,
     "message": "The database could not run the query: column \"unit_cost\" does not exist"
   },
+  "query_too_heavy": {
+    "status": 422,
+    "message": "The query would take too much work on the database, so it wasn't run."
+  },
+  "result_too_large": {
+    "status": 422,
+    "message": "The result was too large to send (over 5 MB), so it was stopped."
+  },
   "db_unavailable": {
     "status": 503,
     "message": "Could not connect to the database. Please try again later."
@@ -165,6 +173,10 @@
     "status": 409,
     "message": "They are already a member of this workspace."
   },
+  "email_not_verified": {
+    "status": 409,
+    "message": "Their email isn't verified yet. Ask them to verify it on their Alerts page (it sends them a link), then add them again."
+  },
   "last_admin": {
     "status": 409,
     "message": "A workspace needs an admin: make someone else an admin first."
@@ -172,5 +184,41 @@
   "internal_error": {
     "status": 500,
     "message": "Something went wrong. Please try again."
+  },
+  "watch_not_found": {
+    "status": 404,
+    "message": "This watch doesn't exist."
+  },
+  "watch_limit": {
+    "status": 409,
+    "message": "You already have 10 watches. Delete one to add another."
+  },
+  "watch_needs_time_series": {
+    "status": 422,
+    "message": "Only an answer drawn as a line over time can be watched for unusual values. Schedule a report for this one instead."
+  },
+  "email_check_invalid": {
+    "status": 422,
+    "message": "This link doesn't work: it was already used, it expired, or it isn't yours."
+  },
+  "email_check_limit": {
+    "status": 429,
+    "message": "3 links were sent in the last hour. Use the newest one, or ask again later."
+  },
+  "email_off": {
+    "status": 409,
+    "message": "Email isn't set up on this server, so there is nothing to check."
+  },
+  "email_failed": {
+    "status": 502,
+    "message": "Email not sent: SMTPServerDisconnected"
+  },
+  "feedback_not_found": {
+    "status": 404,
+    "message": "No such rating in this workspace."
+  },
+  "feedback_not_approvable": {
+    "status": 409,
+    "message": "Only an answer marked good can become an example."
   }
 }

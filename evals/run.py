@@ -56,7 +56,7 @@ from evals.ratelimit import FREE_TIER, Limits
 from evals.report import Outcome, modes_text, status, summarize_outcomes, write_reports
 from querymind.agent.pipeline import Pipeline
 from querymind.agent.schemas import AgentReply, AskResult, ClarificationRequest, Refusal
-from querymind.config import ConfigError, Settings, get_settings
+from querymind.config import MAX_RESULT_BYTES_CEILING, ConfigError, Settings, get_settings
 from querymind.db.connection import connect_readonly
 from querymind.db.errors import DatabaseUnavailableError, QueryError
 from querymind.db.executor import QueryResult, execute_query
@@ -67,7 +67,9 @@ from querymind.llm import (
     LLMProviderError,
     create_embedding_provider,
     create_llm_provider,
+    create_small_llm_provider,
 )
+from querymind.llm.prices import cost_usd, known_prices
 from querymind.safety.errors import UnsafeSqlError
 from querymind.safety.sql_validator import validate_sql
 
@@ -97,6 +99,8 @@ class AuditedAsk:
     llm_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    # 9.3: each call priced at its own model's list price, added up; None if one isn't priced.
+    cost_usd: float | None = 0.0
 
 
 def evaluate_question(
@@ -162,6 +166,7 @@ def _with_audit(outcome: Outcome, audited: AuditedAsk) -> Outcome:
         llm_calls=audited.llm_calls,
         input_tokens=audited.input_tokens,
         output_tokens=audited.output_tokens,
+        cost_usd=audited.cost_usd,
     )
 
 
@@ -352,6 +357,13 @@ def main() -> int:
         help="off = no few-shot examples in the prompt (the 3.5 ablation); on = FEW_SHOT_EXAMPLES",
     )
     parser.add_argument(
+        "--routing",
+        choices=["on", "off"],
+        default="off",
+        help="on = easy questions on ROUTER_SMALL_MODEL, the rest on the main model (9.3); "
+        "default off, so a .env setting never changes a run by itself",
+    )
+    parser.add_argument(
         "--no-evidence", action="store_true", help="bird: ask without BIRD's hints (ablation)"
     )
     parser.add_argument(
@@ -399,6 +411,10 @@ def main() -> int:
             settings = settings.model_copy(update={"retrieval_mode": args.retrieval_mode})
         if args.few_shot == "off":
             settings = settings.model_copy(update={"few_shot_examples": 0})
+        if args.routing == "off":
+            settings = settings.model_copy(update={"router_small_model": None})
+        elif not settings.router_small_model:
+            raise ConfigError("--routing on needs ROUTER_SMALL_MODEL (e.g. openai/gpt-oss-20b)")
 
         settings_for = SettingsFor(settings, suite.databases)
         references, reference_failures = run_references(items, settings_for)
@@ -430,7 +446,7 @@ def main() -> int:
         f"Evaluating {len(items)} questions with {settings.llm_provider} / {model}, "
         f"{databases}max {shown.max_sql_attempts} SQL attempts, "
         f"semantic layer: {_layers(shown)}, schema retrieval: {shown.schema_retrieval}, "
-        f"few-shot: {shown.few_shot_examples or 'off'}; {pace}\n"
+        f"few-shot: {shown.few_shot_examples or 'off'}, routing: {_routing(shown)}; {pace}\n"
     )
     if reference_failures:
         print(f"Reference SQL failed, not asked: {', '.join(sorted(reference_failures))}\n")
@@ -518,6 +534,7 @@ def main() -> int:
             "Schema retrieval": f"{shown.schema_retrieval} ({shown.retrieval_mode}, "
             f"top-k {shown.retrieval_top_k}, max {shown.retrieval_max_tables} tables)",
             "Few-shot examples": str(shown.few_shot_examples or "off"),
+            "Routing": _routing(shown),
             "Pace": pace,
             "Wall time": _wall_text(wall, startup),
         }
@@ -619,6 +636,8 @@ def _pipelines(
     """
     first = settings_for(items[0])
     llm = wrap_llm(create_llm_provider(first))
+    small = create_small_llm_provider(first)  # 9.3: None unless --routing on
+    small_llm = wrap_llm(small) if small is not None else None
     embeddings = create_embedding_provider(first)
     pipelines: dict[str, Pipeline] = {}
     for item in items:
@@ -626,6 +645,7 @@ def _pipelines(
         if settings.postgres_db not in pipelines:
             pipelines[settings.postgres_db] = Pipeline(
                 llm=llm,
+                small_llm=small_llm,
                 settings=settings,
                 embeddings=None if settings.schema_retrieval == "off" else embeddings,
             )
@@ -650,8 +670,30 @@ def _print_references(
     return 1 if failures or truncated else 0
 
 
+def _routing(settings: Settings) -> str:
+    """9.3, for the report: off, or which small model easy questions went to."""
+    small = settings.router_small_model
+    return f"on (small: {settings.llm_provider} / {small})" if small else "off"
+
+
 def _layers(settings: Settings) -> str:
     return ", ".join(p.name for p in settings.semantic_layer_paths) or "off"
+
+
+def _call_cost(record: logging.LogRecord) -> float | None:
+    """One "llm call" line at its own model's list price (9.3: a run can use two models)."""
+    return cost_usd(
+        known_prices(),
+        getattr(record, "provider", ""),
+        getattr(record, "model", ""),
+        getattr(record, "input_tokens", None),
+        getattr(record, "output_tokens", None),
+    )
+
+
+def _plus(total: float | None, cost: float | None) -> float | None:
+    """A running total that stays None once one call couldn't be priced (never a partial sum)."""
+    return None if total is None or cost is None else round(total + cost, 6)
 
 
 class AuditCapture(logging.Handler):
@@ -679,6 +721,7 @@ class AuditCapture(logging.Handler):
                     input_tokens=self.last.input_tokens + (getattr(record, "input_tokens", 0) or 0),
                     output_tokens=self.last.output_tokens
                     + (getattr(record, "output_tokens", 0) or 0),
+                    cost_usd=_plus(self.last.cost_usd, _call_cost(record)),
                 )
             return
         self.last = replace(
@@ -723,8 +766,11 @@ def run_references(
                     query = validate_sql(
                         item.sql, allowed_tables=tables, max_rows=settings.max_rows
                     )
-                    results[item.id] = execute_query(
-                        conn, query, timeout_seconds=settings.query_timeout_seconds
+                    results[item.id] = execute_query(  # the gold answer: the harness's own
+                        conn,
+                        query,
+                        timeout_seconds=settings.query_timeout_seconds,
+                        max_bytes=MAX_RESULT_BYTES_CEILING,
                     )
                 except UnsafeSqlError as exc:
                     failures[item.id] = f"rejected by the validator: {exc.reason}"

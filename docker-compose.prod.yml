@@ -1,0 +1,116 @@
+# The production stack, locally (6.2): the same two images AWS will run (6.3), plus Postgres.
+#
+#   docker compose -f docker-compose.prod.yml up --build -d --wait   # build, start, wait until healthy
+#   open http://localhost:8080                                       # sign up, ask a question
+#   docker compose -f docker-compose.prod.yml logs -f api            # the API's JSON logs
+#   docker compose -f docker-compose.prod.yml down                   # stop (data kept; -v deletes it)
+#
+# Values come from .env, like the dev stack (copy .env.example first). The settings below override
+# the few that must differ inside Docker. It runs next to the dev stack (docker-compose.yml) without
+# clashing: its own project name, volume and network, and its database isn't published on a port.
+#
+#   browser ──► web (nginx :8080) ──/api/*──► api (uvicorn :8000) ──► db (Postgres + pgvector)
+#                  └─ web/dist/ files                    ▲
+#                                    setup (once per `up`: seeds + app storage) ┘
+name: querymind-prod
+
+# What every Python container needs on top of .env.
+x-app-env: &app-env
+  # Audit QM-C1: no /docs, /redoc or /openapi.json, and .env.example's change-me passwords and
+  # example keys stop the start: set real ones in .env before `up`.
+  APP_ENV: prod
+  POSTGRES_HOST: db  # the db service on this network, not the dev 127.0.0.1:5433
+  POSTGRES_PORT: "5432"
+  ALLOW_PRIVATE_DATABASES: "false"  # never on a shared server, whatever your dev .env says (5.9)
+  # Relative to /app, the image's working directory (config.py's defaults, spelled out).
+  EVALS_SNAPSHOT_PATH: evals/snapshot.json
+  SEMANTIC_LAYER_PATHS: semantic_layer/northwind.yaml,semantic_layer/chinook.yaml
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.0-pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-northwind}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # One-shot, then it exits: loads the demo data, creates the read-only and app roles and the app's
+  # tables, and builds the schema index. Every step is safe to repeat (the seeds reload the sample
+  # tables; setup_app_db only adds what is missing; the index re-embeds only changes).
+  setup:
+    image: querymind-api:local
+    build: .
+    env_file: .env
+    environment: *app-env
+    # The index needs a real GOOGLE_API_KEY. Without one, the API still works: with
+    # SCHEMA_RETRIEVAL=auto it sends the whole schema and logs a warning (agent/pipeline.py).
+    command:
+      - sh
+      - -c
+      - >-
+        python data/seed_northwind.py &&
+        python data/seed_chinook.py &&
+        python data/setup_app_db.py &&
+        (python scripts/build_index.py || echo "setup: no schema index (whole schema instead)")
+    volumes:
+      - seed-cache:/app/data/raw  # the downloaded SQL, kept between runs
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: querymind-api:local
+    build: .
+    env_file: .env
+    environment:
+      <<: *app-env
+      # Behind nginx every request comes from nginx's address. uvicorn takes the caller's address
+      # from X-Forwarded-For only when the sender is trusted: here anyone on this private network,
+      # which is only our containers (the API has no published port). nginx sets that header to
+      # the real client, never appends to it (web/nginx/default.conf.template).
+      FORWARDED_ALLOW_IPS: "*"
+      # Audit QM-35: where people open the app, for the links in emails (the email check, "Open
+      # Alerts"). Not APP_BASE_URL from .env: that one is the dev server's (:5173). By default this
+      # stack's own address; PUBLIC_URL in .env changes it (a real domain, later).
+      APP_BASE_URL: ${PUBLIC_URL:-http://localhost:${WEB_PORT:-8080}}
+      # Audit QM-09: the API never needs the database's superuser, so it doesn't get it (only db
+      # and setup do). Compose can't drop a variable env_file brings, so it is blanked here, and
+      # config.py reads empty as not set. Anyone who breaks into the API process finds no admin
+      # password to take.
+      POSTGRES_ADMIN_USER: ""
+      POSTGRES_ADMIN_PASSWORD: ""
+    # No `ports:`: the only way in is through nginx.
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # Audit QM-14: on `docker compose stop`, uvicorn gets SIGTERM, lets open requests finish (at
+    # most 20 s, --timeout-graceful-shutdown in the Dockerfile), then waits up to 60 s for the
+    # watch the scheduler is running before it closes the database pool. Docker's default 10 s
+    # would kill it (SIGKILL) in the middle of that.
+    stop_grace_period: 90s
+
+  web:
+    image: querymind-web:local
+    build: ./web
+    environment:
+      API_UPSTREAM: api:8000
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:8080"  # this machine only
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  seed-cache:

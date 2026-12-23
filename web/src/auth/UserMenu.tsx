@@ -20,6 +20,30 @@ const ITEM = cn(
 )
 
 /**
+ * The server didn't confirm the logout (audit QM-27): this tab is logged out, but the browser may
+ * still hold the refresh cookie, and the next visit would be logged in as this person. Stays until
+ * dismissed (it matters on a shared computer), with a way to try again.
+ */
+function warnStillLoggedIn() {
+  toast.warning(
+    // Not "close the browser": the cookie lasts days (REFRESH_TOKEN_DAYS), so closing doesn't end it.
+    'You’re logged out in this tab, but QueryMind couldn’t be reached to end the session, so this browser may still be logged in. On a shared computer, try again, or clear this site’s cookies.',
+    {
+      duration: Infinity,
+      action: {
+        label: 'Try again',
+        onClick: () => {
+          void logOut().then((ended) => {
+            if (ended) toast.success('Logged out.')
+            else warnStillLoggedIn()
+          })
+        },
+      },
+    },
+  )
+}
+
+/**
  * Who is logged in and their role, then the account menu: Settings, the workspaces (U7.1d, when
  * there is more than one) and Log out. One button, so a phone's top bar keeps a single row.
  * Logged out (on the public evals lab): a "Log in" link.
@@ -149,10 +173,11 @@ function AccountMenu({
                 className={ITEM}
                 onClick={() => {
                   setOpen(false)
-                  void logOut().then(() => {
+                  void logOut().then((ended) => {
                     // Nothing of this user stays in memory for whoever logs in next.
                     queryClient.clear()
                     void navigate('/login', { replace: true })
+                    if (!ended) warnStillLoggedIn()
                   })
                 }}
               >

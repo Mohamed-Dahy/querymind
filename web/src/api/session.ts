@@ -27,6 +27,7 @@ let session: Session | null = null
 let checked = false // has a refresh (or a login) answered since the page loaded?
 let ended = false // did a session end on its own (refresh refused), not by "Log out"?
 let refreshing: Promise<Session | null> | null = null
+let refreshesHeld = false // a logout is under way (withoutRefreshes)
 let checkingMe: Promise<void> | null = null
 const listeners = new Set<() => void>()
 
@@ -82,9 +83,15 @@ export function onWorkspaceChange(listener: (change: WorkspaceChange) => void): 
   }
 }
 
-/** Who is logged in, as the API says now (/auth/me): same token, maybe a new role or name. */
-export function updateUser(user: Me) {
-  if (!session || JSON.stringify(session.user) === JSON.stringify(user)) return
+/**
+ * Who is logged in, as the API said for the access token `sentWith`: same token, maybe a new role or
+ * name. Ignored when the session has another token by now (audit QM-26): a workspace switch or a
+ * refresh happened while the reply was on its way. That reply is about the old token (a late /me
+ * would have put the old workspace's user back), and the switch or refresh brought its own user.
+ */
+export function updateUser(user: Me, sentWith: string) {
+  if (!session || session.accessToken !== sentWith) return
+  if (JSON.stringify(session.user) === JSON.stringify(user)) return
   setSession({ ...session, user })
 }
 
@@ -99,6 +106,7 @@ export function resetAuth() {
   checked = false
   ended = false
   refreshing = null
+  refreshesHeld = false
   checkingMe = null
   emit()
 }
@@ -131,6 +139,8 @@ export function fromTokens(tokens: TokenResponse): Session {
  * API can't be reached, nothing changes and it resolves to null.
  */
 export function refreshSession(): Promise<Session | null> {
+  // Logging out: a refresh now would log this tab back in (withoutRefreshes, audit QM-27).
+  if (refreshesHeld) return Promise.resolve(null)
   refreshing ??= (async () => {
     try {
       const response = await globalThis.fetch(
@@ -154,6 +164,23 @@ export function refreshSession(): Promise<Session | null> {
     }
   })()
   return refreshing
+}
+
+/**
+ * Runs `work` (a logout, auth.ts) with no refresh in the way (audit QM-27). New refreshes are held
+ * first, then one already under way is waited for. Its reply would otherwise land after the logout
+ * and log this tab back in, with a new refresh cookie that the logout never ended. Held refreshes
+ * resolve to null at once, as when the API can't be reached.
+ */
+export async function withoutRefreshes<T>(work: () => Promise<T>): Promise<T> {
+  // Held before the wait, so none can start in between.
+  refreshesHeld = true
+  try {
+    await refreshing
+    return await work()
+  } finally {
+    refreshesHeld = false
+  }
 }
 
 /**
@@ -197,7 +224,10 @@ export async function authFetch(request: Request): Promise<Response> {
   if (renewed === null) return response // logged out now: the caller shows its 401
   // The refresh landed in another workspace (removed from this one): never replay the request
   // there. A question meant for one workspace must not run, and be saved, in another.
-  if (renewed.user.workspace.id !== workspace) return response
+  // Sent before any session (the page-load check still running, 6.2): it was meant for no
+  // workspace in particular, so it goes again with the new token. Only reads get sent then: the
+  // pages that write wait behind RequireLogin.
+  if (workspace !== undefined && renewed.user.workspace.id !== workspace) return response
   return globalThis.fetch(withToken(request, body))
 }
 
@@ -209,10 +239,12 @@ export function checkMe(): Promise<void> {
   checkingMe ??= (async () => {
     try {
       if (!session) return
+      // The token it is asked with: the reply only describes that one (updateUser).
+      const sentWith = session.accessToken
       const response = await authFetch(
         new Request(`${window.location.origin}${AUTH_PREFIX}me`, { method: 'GET' }),
       )
-      if (response.ok) updateUser((await response.json()) as Me)
+      if (response.ok) updateUser((await response.json()) as Me, sentWith)
     } catch {
       // Unreachable: keep what we have.
     } finally {

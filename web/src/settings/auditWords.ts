@@ -24,6 +24,14 @@ export const ACTION_LABELS = {
   role_changed: 'Role changed',
   member_removed: 'Member removed',
   workspace_switched: 'Workspace switched',
+  watch_saved: 'Watch saved',
+  watch_deleted: 'Watch removed',
+  watch_ran: 'Scheduled run',
+  email_checked: 'Email checked',
+  feedback_given: 'Answer rated',
+  example_approved: 'Example approved',
+  feedback_dismissed: 'Rating dismissed',
+  example_removed: 'Example removed',
 } as const satisfies Record<AuditAction, string>
 
 export const ACTIONS = Object.keys(ACTION_LABELS) as AuditAction[]
@@ -40,6 +48,7 @@ const OUTCOMES: Record<string, { kind: OutcomeKind; label: string }> = {
   clarification: { kind: 'declined', label: 'Asked back' },
   refusal: { kind: 'declined', label: 'Declined' },
   cancelled: { kind: 'declined', label: 'Stopped' },
+  paused: { kind: 'declined', label: 'Paused' }, // 8.1: a watch that can't run as its owner
 }
 
 /** An outcome in words: the ones above, or an error code's title ("Couldn't log you in."). */
@@ -63,7 +72,11 @@ const BROWSER_ONLY: readonly string[] = [
 /** The outcome filter's choices, grouped by kind. Values are what the API stores. */
 export const OUTCOME_GROUPS: { kind: OutcomeKind; label: string; values: string[] }[] = [
   { kind: 'done', label: 'Worked', values: ['answer', 'ok'] },
-  { kind: 'declined', label: 'Declined', values: ['clarification', 'refusal', 'cancelled'] },
+  {
+    kind: 'declined',
+    label: 'Declined',
+    values: ['clarification', 'refusal', 'cancelled', 'paused'],
+  },
   {
     kind: 'failed',
     label: 'Failed',

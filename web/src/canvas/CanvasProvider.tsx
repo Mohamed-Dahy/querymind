@@ -3,8 +3,14 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } f
 import { useLocation, useNavigate } from 'react-router'
 
 import { ApiError, type AskRequest } from '@/api/client'
+import { planBoard } from '@/api/boards'
 import { CONVERSATIONS_KEY, type ConversationDetail, type RerunResult } from '@/api/conversations'
-import { askStream, type AskStreamOptions } from '@/api/stream'
+import {
+  askStream,
+  type AskStreamOptions,
+  type ChangeAskRequest,
+  type ChangeRequest,
+} from '@/api/stream'
 import type { DatabaseId } from '@/api/explorer'
 import { useDatabase } from '@/layout/useDatabase'
 import { KEEP_FOCUS } from '@/layout/useFocusOnRouteChange'
@@ -18,8 +24,23 @@ import {
 } from './state'
 import { CanvasContext, type CanvasContextValue, type DraftState } from './useConversation'
 
-// Cell ids only need to be unique on this page load (crypto.randomUUID needs HTTPS off localhost).
+// Cell and board ids only need to be unique on this page load (crypto.randomUUID needs HTTPS off
+// localhost).
 let lastCellId = 0
+let lastBoardId = 0
+
+/**
+ * A board being planned or asked (audit QM-25). `named`: its first answer gave it a conversation,
+ * so starting over leaves it running there. `stopped`: the user pressed its Stop. `cellId`: the
+ * question it is asking now, to stop that too.
+ */
+type BoardRun = { controller: AbortController; named: boolean; stopped: boolean; cellId?: string }
+
+/** How one question ended, for a caller that asks several in a row (a board, 7.3). */
+type SendOutcome =
+  | { ok: true; conversationId: string }
+  | { ok: false; error: CellError }
+  | { ok: false; cancelled: true }
 
 const STOPPED: CellError = {
   code: 'stopped',
@@ -56,14 +77,21 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
   // Asking is never retried automatically (queryClient.ts): every try spends LLM quota.
   const { mutateAsync } = useMutation({
-    mutationFn: ({ body, options }: { body: AskRequest; options: AskStreamOptions }) =>
-      askStream(body, options),
+    mutationFn: ({
+      body,
+      options,
+    }: {
+      body: AskRequest | ChangeAskRequest
+      options: AskStreamOptions
+    }) => askStream(body, options),
   })
   // Every running question, to cancel it. `named`: its conversation has an id already.
   // `stopped`: the user pressed Stop, so the cell stays and says so.
   const running = useRef(
     new Map<string, { controller: AbortController; named: boolean; stopped: boolean }>(),
   )
+  // Every board still planning or asking, by its id (Board.id).
+  const boards = useRef(new Map<string, BoardRun>())
 
   // The database a new conversation goes to (U7.1b): the switcher's choice.
   const database = useDatabase().id
@@ -76,10 +104,14 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
 
   // Unmounted (the workspace changed, U7.1d): its questions stop. Their answers belong to a
   // workspace this canvas no longer shows.
+  // A board stops too, even while it is still being planned: its questions would go out with the
+  // new workspace's token.
   useEffect(() => {
     const runs = running.current
+    const boardRuns = boards.current
     return () => {
       for (const run of runs.values()) run.controller.abort()
+      for (const board of boardRuns.values()) board.controller.abort()
     }
   }, [])
 
@@ -89,8 +121,12 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
       key: string,
       cellId: string,
       question: string,
-      { fresh = false, connectionId }: { fresh?: boolean; connectionId?: DatabaseId } = {},
-    ) => {
+      {
+        fresh = false,
+        connectionId,
+        change,
+      }: { fresh?: boolean; connectionId?: DatabaseId; change?: ChangeRequest | undefined } = {},
+    ): Promise<SendOutcome> => {
       // The id comes from the conversation, not the URL: a follow-up typed at `/` right after the
       // first answer must continue that conversation. `fresh`: it was only just reset, which
       // `latest` hasn't seen yet, so `new` could still lead to the old conversation.
@@ -112,10 +148,13 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
       running.current.set(cellId, run)
       try {
         const reply = await mutateAsync({
+          // 7.2: a "Why did it change?" question follows up an answer, so it always has an id.
           body:
             conversationId === null
               ? { question, conversation_id: null, connection_id: database }
-              : { question, conversation_id: conversationId },
+              : change !== undefined
+                ? { question, conversation_id: conversationId, change }
+                : { question, conversation_id: conversationId },
           options: {
             signal: controller.signal,
             onEvent: (event) => dispatch({ key: target, type: 'traced', cellId, event }),
@@ -130,15 +169,13 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
         if (conversationId === null && latest.current.pathname === '/') {
           void navigate(`/c/${reply.conversation_id}`, { replace: true, state: KEEP_FOCUS })
         }
+        return { ok: true, conversationId: reply.conversation_id }
       } catch (error) {
         // Cancelled by "New conversation": its cell is gone, so there is nothing to report.
-        if (controller.signal.aborted && !run.stopped) return
-        dispatch({
-          key: target,
-          type: 'failed',
-          cellId,
-          error: run.stopped ? STOPPED : cellError(error),
-        })
+        if (controller.signal.aborted && !run.stopped) return { ok: false, cancelled: true }
+        const failure = run.stopped ? STOPPED : cellError(error)
+        dispatch({ key: target, type: 'failed', cellId, error: failure })
+        return { ok: false, error: failure }
       } finally {
         running.current.delete(cellId)
       }
@@ -165,6 +202,11 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
       for (const { controller, named } of running.current.values()) {
         if (!named) controller.abort()
       }
+      // The same for a board: before its first answer it has nowhere to go (audit QM-25: its
+      // questions were sent into the fresh conversation). After it, it goes on in its own.
+      for (const board of boards.current.values()) {
+        if (!board.named) board.controller.abort()
+      }
       dispatch({ type: 'reset' })
       // flushSync: the empty store and the new URL land in the same render. React Router would
       // otherwise navigate in a transition (a render React may finish later), and in between the
@@ -173,6 +215,96 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
       void navigate('/', { state, flushSync: true })
     },
     [navigate],
+  )
+
+  // Stops one question; its cell stays and says so.
+  const stop = useCallback((cellId: string) => {
+    const run = running.current.get(cellId)
+    if (run === undefined) return
+    run.stopped = true
+    run.controller.abort()
+  }, [])
+
+  // A dashboard from one sentence (7.3): plan it, then ask its questions one after another in one
+  // new conversation. One at a time on purpose: each is a question for the rate limits, and the
+  // first one names the conversation the others follow. A failure (a limit, Stop) ends it there.
+  // Its own AbortController (audit QM-25): Stop, starting over before its first answer, and leaving
+  // the workspace abort it. The plan request takes its signal, and it is checked after every await,
+  // so a cancelled board sends no more questions.
+  const buildBoard = useCallback(
+    async (request: string) => {
+      startOver()
+      const connectionId = latest.current.database
+      const boardId = `board-${++lastBoardId}`
+      const run: BoardRun = { controller: new AbortController(), named: false, stopped: false }
+      boards.current.set(boardId, run)
+      const { signal } = run.controller
+      let key = NEW_CONVERSATION
+      // Cancelled? Then the board ends. Only Stop says so on the board: after starting over or a
+      // workspace change, its page is gone.
+      const cancelled = () => {
+        if (!signal.aborted) return false
+        if (run.stopped) dispatch({ key, type: 'boardEnded', status: 'stopped' })
+        return true
+      }
+      try {
+        dispatch({ key, type: 'boardStarted', boardId, request })
+        let plan
+        try {
+          plan = await planBoard({ request, connection_id: connectionId }, signal)
+        } catch (error) {
+          if (cancelled()) return
+          dispatch({ key, type: 'boardEnded', status: 'failed', error: cellError(error) })
+          return
+        }
+        // The reply can arrive just after a Stop: its questions still aren't asked.
+        if (cancelled()) return
+        const { title, questions } = plan
+        dispatch({ key, type: 'boardPlanned', title, questions })
+        for (const [index, question] of questions.entries()) {
+          if (cancelled()) return
+          const cellId = `cell-${++lastCellId}`
+          const first = index === 0
+          dispatch({ key, type: 'asked', cellId, question, ...(first && { connectionId }) })
+          dispatch({ key, type: 'boardAsked', cellId })
+          run.cellId = cellId
+          const outcome = await send(
+            key,
+            cellId,
+            question,
+            first ? { fresh: true, connectionId } : {},
+          )
+          run.cellId = undefined
+          if (!outcome.ok) {
+            // Cancelled: the user started over, and this board's page is gone. A Stop comes back
+            // as an error (STOPPED), so the board says it stopped.
+            if ('error' in outcome) {
+              dispatch({ key, type: 'boardEnded', status: 'stopped', error: outcome.error })
+            }
+            return
+          }
+          // The board's own conversation from now on, even if the user opens another meanwhile.
+          key = outcome.conversationId
+          run.named = true
+        }
+        dispatch({ key, type: 'boardEnded', status: 'done' })
+      } finally {
+        boards.current.delete(boardId)
+      }
+    },
+    [send, startOver],
+  )
+
+  // Stops a board: no more of its questions, and the one it is asking now stops too.
+  const stopBoard = useCallback(
+    (boardId: string) => {
+      const board = boards.current.get(boardId)
+      if (board === undefined) return
+      board.stopped = true
+      board.controller.abort()
+      if (board.cellId !== undefined) stop(board.cellId)
+    },
+    [stop],
   )
 
   const value = useMemo<CanvasContextValue>(
@@ -184,6 +316,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
       // Not `startOver` itself: a button's onClick would pass its click event in as the state.
       newConversation: () => startOver(),
       draftNew: (draft) => startOver({ draft }),
+      buildBoard: (request) => void buildBoard(request),
       askNew: (question) => {
         startOver()
         const cellId = `cell-${++lastCellId}`
@@ -191,7 +324,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
         dispatch({ key: NEW_CONVERSATION, type: 'asked', cellId, question, connectionId })
         void send(NEW_CONVERSATION, cellId, question, { fresh: true, connectionId })
       },
-      ask: (key, question, parentId) => {
+      ask: (key, question, parentId, change) => {
         const cellId = `cell-${++lastCellId}`
         // A new conversation's first question: it goes to the database chosen now.
         const fresh = conversationAt(latest.current.store, key)
@@ -204,8 +337,12 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
           question,
           ...(parentId !== undefined && { parentId }),
           ...(connectionId !== undefined && { connectionId }),
+          ...(change !== undefined && { change }),
         })
-        void send(key, cellId, question, connectionId !== undefined ? { connectionId } : {})
+        void send(key, cellId, question, {
+          ...(connectionId !== undefined && { connectionId }),
+          change,
+        })
       },
       retry: (key, cellId) => {
         const cell = conversationAt(latest.current.store, key).cells.find(
@@ -213,16 +350,12 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
         )
         if (cell === undefined) return
         dispatch({ key, type: 'retried', cellId })
-        void send(key, cellId, cell.question)
+        void send(key, cellId, cell.question, { change: cell.change })
       },
-      stop: (cellId) => {
-        const run = running.current.get(cellId)
-        if (run === undefined) return
-        run.stopped = true
-        run.controller.abort()
-      },
+      stop,
+      stopBoard,
     }),
-    [store, send, startOver, load, applyRerun, dropConversation],
+    [store, send, startOver, load, applyRerun, dropConversation, buildBoard, stop, stopBoard],
   )
   return <CanvasContext value={value}>{children}</CanvasContext>
 }

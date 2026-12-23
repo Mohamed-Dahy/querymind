@@ -20,12 +20,14 @@ from querymind.store.audit import AuditEntry
 from querymind.store.errors import (
     AccountNotFoundError,
     AlreadyMemberError,
+    EmailNotVerifiedError,
     LastAdminError,
     MemberNotFoundError,
     StoreUnavailableError,
 )
-from querymind.store.members import Member
+from querymind.store.members import NOT_VERIFIED, Member, Removal
 from tests.auth_helpers import TEST_USER, KnownAccounts, make_tokens, signed_in
+from tests.unit.test_email_check import FakeMailer
 
 VIEWER = TEST_USER.model_copy(update={"role": "viewer"})
 ANA = UUID("55555555-5555-4555-8555-555555555555")
@@ -37,6 +39,7 @@ class FakeMembers:
 
     def __init__(self) -> None:
         self.accounts = {"ana@example.com": ANA}  # who has signed up
+        self.checked = {"ana@example.com"}  # whose address is verified (8.3 email check)
         self.members: dict[UUID, Member] = {
             TEST_USER.user_id: Member(
                 user_id=TEST_USER.user_id,
@@ -44,9 +47,12 @@ class FakeMembers:
                 role="admin",
                 row_scope=None,
                 added_at=JOINED,
+                email_checked=True,
             )
         }
         self.error: Exception | None = None
+        # Members for whom this workspace is their last: removed, they get this new workspace.
+        self.last_workspace_of: dict[UUID, UUID] = {}
 
     def _check(self) -> None:
         if self.error is not None:
@@ -56,14 +62,22 @@ class FakeMembers:
         self._check()
         return list(self.members.values())
 
-    def add(self, workspace_id: UUID, email: str, role: Role) -> Member:
+    def add(
+        self, workspace_id: UUID, email: str, role: Role, *, needs_checked_email: bool
+    ) -> Member:
         self._check()
         user_id = self.accounts.get(email)
         if user_id is None:
             raise AccountNotFoundError("No account has this email: they need to sign up first.")
+        checked = email in self.checked
+        if needs_checked_email and not checked:
+            raise EmailNotVerifiedError(NOT_VERIFIED)
         if user_id in self.members:
             raise AlreadyMemberError("They are already a member of this workspace.")
-        member = Member(user_id=user_id, email=email, role=role, row_scope=None, added_at=JOINED)
+        member = Member(
+            user_id=user_id, email=email, role=role, row_scope=None, added_at=JOINED,
+            email_checked=checked,
+        )  # fmt: skip
         self.members[user_id] = member
         return member
 
@@ -83,10 +97,11 @@ class FakeMembers:
         self.members[user_id] = after
         return after, before.role
 
-    def remove(self, workspace_id: UUID, user_id: UUID) -> Member:
+    def remove(self, workspace_id: UUID, user_id: UUID) -> Removal:
         member = self._guard(user_id, keeps_admin=False)
         del self.members[user_id]
-        return member
+        # The real store gives a new own workspace to someone removed from their last one.
+        return Removal(member=member, new_workspace_id=self.last_workspace_of.get(user_id))
 
 
 class FakeAudit:
@@ -102,12 +117,14 @@ def client(
     user: AuthUser = TEST_USER,
     audit: FakeAudit | None = None,
     limits: RateLimits | None = None,
+    mailer: FakeMailer | None = None,
 ) -> TestClient:
     app = create_app(
         pipeline=object(),  # type: ignore[arg-type]
         members=members,  # type: ignore[arg-type]
         audit=audit,  # type: ignore[arg-type]
         limits=limits,
+        mailer=mailer,
     )
     return TestClient(signed_in(app, user), raise_server_exceptions=False)
 
@@ -115,8 +132,9 @@ def client(
 def test_an_admin_lists_the_members_with_role_and_rows() -> None:
     members = FakeMembers()
     members.members[ANA] = Member(
-        user_id=ANA, email="ana@example.com", role="viewer", row_scope=("Eastern",), added_at=JOINED
-    )
+        user_id=ANA, email="ana@example.com", role="viewer", row_scope=("Eastern",),
+        added_at=JOINED, email_checked=False,
+    )  # fmt: skip
     with client(members) as api:
         response = api.get("/admin/members")
 
@@ -127,6 +145,7 @@ def test_an_admin_lists_the_members_with_role_and_rows() -> None:
         ("ana@example.com", "viewer", ["Eastern"]),
     ]
     assert rows[0]["added_at"] == "2026-11-15T09:30:00+00:00"
+    assert [m["email_checked"] for m in rows] == [True, False]  # the admin sees who is verified
 
 
 @pytest.mark.parametrize(
@@ -223,9 +242,51 @@ def test_adding_is_rate_limited_per_admin() -> None:
     assert statuses == [404, 404, 429]
 
 
+# --- A verified email (audit QM-06) -------------------------------------------------------------
+# Sign-up doesn't prove an address: an impostor could sign up as cfo@acme.com before the real CFO.
+
+
+def test_with_email_on_an_unverified_address_is_refused_and_audited() -> None:
+    members, audit = FakeMembers(), FakeAudit()
+    members.accounts["cfo@acme.com"] = uuid4()  # signed up, never opened a check link
+    with client(members, audit=audit, mailer=FakeMailer(enabled=True)) as api:
+        response = api.post("/admin/members", json={"email": "cfo@acme.com", "role": "admin"})
+
+    assert (response.status_code, response.json()["error"]) == (409, "email_not_verified")
+    assert "Alerts page" in response.json()["message"]  # where they verify it
+    assert all(m.email != "cfo@acme.com" for m in members.members.values())
+    assert [(e.outcome, e.detail) for e in audit.entries] == [
+        ("email_not_verified", "cfo@acme.com as admin")
+    ]
+
+
+def test_with_email_on_a_verified_address_is_added() -> None:
+    members = FakeMembers()
+    with client(members, mailer=FakeMailer(enabled=True)) as api:
+        response = api.post("/admin/members", json={"email": "ana@example.com", "role": "viewer"})
+
+    assert response.status_code == 201
+    assert response.json()["email_checked"] is True
+
+
+@pytest.mark.parametrize("mailer", [None, FakeMailer(enabled=False)])
+def test_without_email_an_unverified_address_is_added_and_flagged(
+    mailer: FakeMailer | None,
+) -> None:
+    # Nothing can be proved without email: the admin is told, in the reply and the audit line.
+    members, audit = FakeMembers(), FakeAudit()
+    members.accounts["lee@example.com"] = uuid4()
+    with client(members, audit=audit, mailer=mailer) as api:
+        response = api.post("/admin/members", json={"email": "lee@example.com", "role": "viewer"})
+
+    assert response.status_code == 201
+    assert response.json()["email_checked"] is False
+    assert [e.detail for e in audit.entries] == ["lee@example.com as viewer; email not verified"]
+
+
 def test_a_role_change_is_audited_and_the_same_role_again_is_not() -> None:
     members, audit = FakeMembers(), FakeAudit()
-    members.add(TEST_USER.workspace_id, "ana@example.com", "viewer")
+    members.add(TEST_USER.workspace_id, "ana@example.com", "viewer", needs_checked_email=False)
     with client(members, audit=audit) as api:
         changed = api.patch(f"/admin/members/{ANA}", json={"role": "analyst"})
         again = api.patch(f"/admin/members/{ANA}", json={"role": "analyst"})
@@ -254,7 +315,7 @@ def test_the_last_admin_stays(change: str) -> None:
 
 def test_with_another_admin_you_can_step_down() -> None:
     members = FakeMembers()
-    members.add(TEST_USER.workspace_id, "ana@example.com", "admin")
+    members.add(TEST_USER.workspace_id, "ana@example.com", "admin", needs_checked_email=False)
     with client(members) as api:
         response = api.patch(f"/admin/members/{TEST_USER.user_id}", json={"role": "analyst"})
 
@@ -263,7 +324,7 @@ def test_with_another_admin_you_can_step_down() -> None:
 
 def test_removing_a_member_is_audited() -> None:
     members, audit = FakeMembers(), FakeAudit()
-    members.add(TEST_USER.workspace_id, "ana@example.com", "viewer")
+    members.add(TEST_USER.workspace_id, "ana@example.com", "viewer", needs_checked_email=False)
     with client(members, audit=audit) as api:
         response = api.delete(f"/admin/members/{ANA}")
         gone = api.delete(f"/admin/members/{ANA}")
@@ -273,6 +334,20 @@ def test_removing_a_member_is_audited() -> None:
     assert [(e.action, e.detail) for e in audit.entries] == [
         ("member_removed", "ana@example.com (viewer)")
     ]
+
+
+def test_removing_someones_last_workspace_says_they_got_their_own() -> None:
+    members, audit = FakeMembers(), FakeAudit()
+    members.add(TEST_USER.workspace_id, "ana@example.com", "viewer", needs_checked_email=False)
+    members.last_workspace_of[ANA] = uuid4()
+    with client(members, audit=audit) as api:
+        response = api.delete(f"/admin/members/{ANA}")
+
+    assert response.status_code == 204  # never refused: an admin can always remove someone
+    (line,) = audit.entries
+    assert line.detail == (
+        "ana@example.com (viewer); their last workspace, so they got a new one of their own"
+    )
 
 
 def test_a_store_failure_is_a_503() -> None:

@@ -11,6 +11,11 @@ const DOLLARS = new Intl.NumberFormat('en', {
   maximumSignificantDigits: 2,
 })
 
+/** Dollars with two significant digits: "$0.0014". */
+export function dollars(amount: number): string {
+  return DOLLARS.format(amount)
+}
+
 /** The usage in words, for the line below and its tests. */
 export function usageParts(usage: LLMUsage): string[] {
   const calls = `${usage.llm_calls} AI ${usage.llm_calls === 1 ? 'call' : 'calls'}`

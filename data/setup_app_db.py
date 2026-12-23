@@ -5,7 +5,11 @@ APP_DB_PASSWORD in .env):
     uv run python data/setup_app_db.py
 
 Safe to re-run: no table or row is dropped, and the role's password and privileges are reset every
-time. Since 5.1 it also holds the accounts (users, workspaces, memberships, refresh tokens), and
+time. Also on a live database (audit QM-23): it waits at most LOCK_TIMEOUT for a table the app is
+using, then stops instead of making the app's requests wait behind it, and a re-run that changes
+nothing scans no table.
+
+Since 5.1 it also holds the accounts (users, workspaces, memberships, refresh tokens), and
 conversations belong to a user. Since 5.7 it holds users' encrypted secrets, since 5.8 each
 workspace's LLM choice, since 5.9 its own databases, since 5.10 their data dictionaries and
 schema indexes, since 5.2 which tables each role may use, since 5.3 the rows each member sees.
@@ -20,10 +24,11 @@ the tables, so the app's role can change rows but can't drop or alter anything.
 
 import argparse
 import logging
+import re
 import sys
 
 import psycopg
-from psycopg import sql
+from psycopg import errors, sql
 
 from querymind.config import ConfigError, get_settings
 
@@ -55,9 +60,40 @@ AUDIT_ACTIONS = (
     "role_changed",
     "member_removed",
     "workspace_switched",
+    # 8.1-8.3: watches saved and deleted, each scheduled run, an email address checked.
+    "watch_saved",
+    "watch_deleted",
+    "watch_ran",
+    "email_checked",
+    "feedback_given",  # 9.5: 👍/👎 on an answer
+    "example_approved",  # an admin turned a 👍 into a learned example
+    "feedback_dismissed",
+    "example_removed",
 )
 _ACTIONS_SQL = ", ".join(f"'{action}'" for action in AUDIT_ACTIONS)
 APP_STATEMENT_TIMEOUT = "5s"  # these are small queries: anything slower is a bug
+# How long setup waits for a table the app is using (audit QM-23). While an ALTER TABLE waits, the
+# app's requests on that table queue behind it, so this stays well under APP_STATEMENT_TIMEOUT: a
+# busy table fails the setup in 2 s instead of failing the app's requests.
+LOCK_TIMEOUT = "2s"
+
+# Indexes added after their tables went live (audit QM-19 to QM-21): (name, table and columns).
+# Built by build_indexes after the commit, CONCURRENTLY: a plain CREATE INDEX stops every write to
+# its table until the end of the transaction, and audit_log is written on every question. So never
+# in TABLES.
+LATER_INDEXES: tuple[tuple[str, str], ...] = (
+    ("answer_cache_by_age", "answer_cache (created_at)"),  # QM-19: the expiry DELETE on each store
+    ("refresh_tokens_per_user", "refresh_tokens (user_id, expires_at)"),  # QM-20: login's cleanup
+    # QM-21: deleting a watch, a saved database or a user looks for its rows in these.
+    ("inbox_per_watch", "inbox (watch_id)"),
+    ("watches_per_connection", "watches (connection_id)"),
+    ("conversations_per_connection", "conversations (connection_id)"),
+    ("audit_log_per_user", "audit_log (user_id)"),
+    ("feedback_per_user", "feedback (user_id)"),
+)
+# A concurrent build waits for the transactions already using its table, but its lock never makes
+# the app wait. So a longer limit: only one that never ends (left open by mistake) stops it.
+BUILD_LOCK_TIMEOUT = "60s"
 
 # IF NOT EXISTS: running this again leaves saved conversations as they are.
 TABLES = (
@@ -148,11 +184,13 @@ TABLES = (
         """
         for table in ("conversations", "saved_questions")
     ),
-    # The same words saved once per user, not once for everyone.
+    # The same words saved once per user and workspace (audit QM-05), not once for everyone. A new
+    # name, because CREATE INDEX IF NOT EXISTS keeps an old index of the same name as it was.
     f"DROP INDEX IF EXISTS {SCHEMA}.saved_questions_wording",
+    f"DROP INDEX IF EXISTS {SCHEMA}.saved_questions_wording_per_user",
     f"""
-    CREATE UNIQUE INDEX IF NOT EXISTS saved_questions_wording_per_user
-    ON {SCHEMA}.saved_questions (user_id, md5(question))
+    CREATE UNIQUE INDEX IF NOT EXISTS saved_questions_wording_per_owner
+    ON {SCHEMA}.saved_questions (user_id, workspace_id, md5(question))
     """,
     # --- The audit log (5.5): one row per question, re-run, sign-up, login and logout. ---
     # Users can be deleted; their lines stay (SET NULL), with the email kept as written.
@@ -176,13 +214,7 @@ TABLES = (
         detail text
     )
     """,
-    # A database set up before 5.8 has the old list: replace the check (same name as Postgres
-    # gives the inline one above).
-    f"""
-    ALTER TABLE {SCHEMA}.audit_log
-        DROP CONSTRAINT IF EXISTS audit_log_action_check,
-        ADD CONSTRAINT audit_log_action_check CHECK (action IN ({_ACTIONS_SQL}))
-    """,
+    # A database set up with an older action list gets the new one from _update_action_check.
     f"""
     CREATE INDEX IF NOT EXISTS audit_log_per_workspace
         ON {SCHEMA}.audit_log (workspace_id, id DESC)
@@ -317,11 +349,167 @@ TABLES = (
     f"ALTER TABLE {SCHEMA}.audit_log ADD COLUMN IF NOT EXISTS input_tokens integer",
     f"ALTER TABLE {SCHEMA}.audit_log ADD COLUMN IF NOT EXISTS output_tokens integer",
     f"ALTER TABLE {SCHEMA}.audit_log ADD COLUMN IF NOT EXISTS cost_usd numeric(12, 6)",
-    # What the history list sorts by: one user's conversations.
+    # 9.1: the question's Langfuse trace id, when tracing is on.
+    f"ALTER TABLE {SCHEMA}.audit_log ADD COLUMN IF NOT EXISTS trace_id text",
+    # What the history list sorts by: one user's conversations in one workspace (audit QM-05).
     f"DROP INDEX IF EXISTS {SCHEMA}.conversations_list",
+    f"DROP INDEX IF EXISTS {SCHEMA}.conversations_per_user",
     f"""
-    CREATE INDEX IF NOT EXISTS conversations_per_user
-        ON {SCHEMA}.conversations (user_id, pinned DESC, updated_at DESC)
+    CREATE INDEX IF NOT EXISTS conversations_per_owner
+        ON {SCHEMA}.conversations (user_id, workspace_id, pinned DESC, updated_at DESC)
+    """,
+    # --- Watches (8.1): an answer's checked SQL, re-run on a schedule (scheduler/runner.py). ---
+    # Deleting a saved database deletes its watches (they can't run without it). `schedule` is a
+    # scheduler/schedule.py Schedule; `next_run_at` is in UTC.
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.watches (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id uuid NOT NULL REFERENCES {SCHEMA}.users (id) ON DELETE CASCADE,
+        workspace_id uuid NOT NULL REFERENCES {SCHEMA}.workspaces (id) ON DELETE CASCADE,
+        connection_id uuid REFERENCES {SCHEMA}.connections (id) ON DELETE CASCADE,
+        kind text NOT NULL CHECK (kind IN ('alert', 'report')),
+        name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 100),
+        question text NOT NULL,
+        sql text NOT NULL,
+        schedule jsonb NOT NULL CHECK (jsonb_typeof(schedule) = 'object'),
+        email boolean NOT NULL DEFAULT false,
+        next_run_at timestamptz NOT NULL,
+        last_run_at timestamptz,
+        last_status text CHECK (char_length(last_status) <= 300),
+        last_value double precision,
+        failures integer NOT NULL DEFAULT 0 CHECK (failures >= 0),
+        paused_reason text CHECK (char_length(paused_reason) <= 300),
+        created_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    # What the scheduler's loop asks every minute: the due watches that aren't paused.
+    f"""
+    CREATE INDEX IF NOT EXISTS watches_due
+        ON {SCHEMA}.watches (next_run_at) WHERE paused_reason IS NULL
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS watches_per_user
+        ON {SCHEMA}.watches (user_id, workspace_id, created_at)
+    """,
+    # The alerts inbox: words and a few numbers, never rows (they may hold personal data).
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.inbox (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        watch_id uuid NOT NULL REFERENCES {SCHEMA}.watches (id) ON DELETE CASCADE,
+        user_id uuid NOT NULL REFERENCES {SCHEMA}.users (id) ON DELETE CASCADE,
+        workspace_id uuid NOT NULL REFERENCES {SCHEMA}.workspaces (id) ON DELETE CASCADE,
+        kind text NOT NULL CHECK (kind IN ('anomaly', 'report', 'paused')),
+        title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 200),
+        body text NOT NULL CHECK (char_length(body) <= 2000),
+        numbers jsonb NOT NULL DEFAULT '{{}}'
+            CHECK (jsonb_typeof(numbers) = 'object' AND NOT numbers ? 'rows'),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        read_at timestamptz
+    )
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS inbox_per_user
+        ON {SCHEMA}.inbox (user_id, workspace_id, created_at DESC)
+    """,
+    # --- The email check (8.3): email goes only to an address its owner proved is theirs. ---
+    # Sign-up doesn't check addresses (open sign-up), so a scheduled report could otherwise be sent
+    # to anyone's inbox. NULL = not checked.
+    f"ALTER TABLE {SCHEMA}.users ADD COLUMN IF NOT EXISTS email_checked_at timestamptz",
+    # --- The answer cache (9.2, cache/answer_cache.py): a question's checked SQL, for the
+    # next time it (or a close paraphrase) is asked on the same database. Never rows. pgvector is
+    # already in this database (the schema index); here it's for the questions' embeddings.
+    # connection_id NULL = the demo database, shared; else one saved database's (and so one
+    # workspace's): deleting it deletes its entries. NULLS NOT DISTINCT: the demo's NULL counts
+    # as one value, so one entry per question there too.
+    # In `public` (where seed_northwind.py puts it too): the cache names it `public.vector`.
+    "CREATE EXTENSION IF NOT EXISTS vector SCHEMA public",
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.answer_cache (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        connection_id uuid REFERENCES {SCHEMA}.connections (id) ON DELETE CASCADE,
+        schema_tag text NOT NULL CHECK (char_length(schema_tag) <= 64),
+        question text NOT NULL CHECK (char_length(question) <= 2000),
+        norm_question text NOT NULL,
+        sql text NOT NULL,
+        tables text[] NOT NULL DEFAULT '{{}}',
+        embedding vector(768),
+        source_cost_usd numeric(12, 6),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        hits integer NOT NULL DEFAULT 0 CHECK (hits >= 0),
+        last_hit_at timestamptz,
+        UNIQUE NULLS NOT DISTINCT (connection_id, schema_tag, norm_question)
+    )
+    """,
+    # --- Feedback (9.5): 👍/👎 on an answer, one per turn and user, and the examples admins
+    # approve from them. The question and SQL stay in `turns`; a learned example copies them (it
+    # outlives the conversation). `words`: the question as stemmed words, for full-text search.
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.feedback (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        conversation_id uuid NOT NULL,
+        n integer NOT NULL,
+        user_id uuid NOT NULL REFERENCES {SCHEMA}.users (id) ON DELETE CASCADE,
+        workspace_id uuid NOT NULL REFERENCES {SCHEMA}.workspaces (id) ON DELETE CASCADE,
+        connection_id uuid REFERENCES {SCHEMA}.connections (id) ON DELETE CASCADE,
+        rating smallint NOT NULL CHECK (rating IN (-1, 1)),
+        comment text CHECK (char_length(comment) <= 500),
+        status text NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'approved', 'dismissed')),
+        reviewed_by uuid REFERENCES {SCHEMA}.users (id) ON DELETE SET NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        FOREIGN KEY (conversation_id, n) REFERENCES {SCHEMA}.turns (conversation_id, n)
+            ON DELETE CASCADE,
+        UNIQUE (conversation_id, n, user_id)
+    )
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS feedback_for_review
+        ON {SCHEMA}.feedback (workspace_id, created_at DESC)
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.learned_examples (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        workspace_id uuid NOT NULL REFERENCES {SCHEMA}.workspaces (id) ON DELETE CASCADE,
+        connection_id uuid REFERENCES {SCHEMA}.connections (id) ON DELETE CASCADE,
+        question text NOT NULL CHECK (char_length(question) <= 2000),
+        sql text NOT NULL,
+        tables text[] NOT NULL DEFAULT '{{}}',
+        words tsvector GENERATED ALWAYS AS (to_tsvector('english', question)) STORED,
+        approved_by uuid REFERENCES {SCHEMA}.users (id) ON DELETE SET NULL,
+        feedback_id uuid REFERENCES {SCHEMA}.feedback (id) ON DELETE SET NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    # One example per wording, workspace and database. On a hash, like saved_questions: a plain
+    # index refuses a value over 2,704 bytes, and 2,000 characters can be 8,000 (audit QM-22).
+    # The DROP is the old unique constraint on the raw question. Both in this transaction, not
+    # CONCURRENTLY: approve's ON CONFLICT needs one of the two at every moment, and the table is
+    # small and written only when an admin approves an example.
+    f"""
+    ALTER TABLE {SCHEMA}.learned_examples
+        DROP CONSTRAINT IF EXISTS learned_examples_workspace_id_connection_id_question_key
+    """,
+    f"""
+    CREATE UNIQUE INDEX IF NOT EXISTS learned_examples_wording
+        ON {SCHEMA}.learned_examples (workspace_id, connection_id, md5(question)) NULLS NOT DISTINCT
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS learned_examples_words
+        ON {SCHEMA}.learned_examples USING gin (words)
+    """,
+    # Only each link's token hash, like refresh tokens: a database leak gives no working link.
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.email_checks (
+        token_hash text PRIMARY KEY CHECK (char_length(token_hash) = 64),
+        user_id uuid NOT NULL REFERENCES {SCHEMA}.users (id) ON DELETE CASCADE,
+        email text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL,
+        used_at timestamptz
+    )
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS email_checks_per_user
+        ON {SCHEMA}.email_checks (user_id, created_at DESC)
     """,
 )
 
@@ -339,9 +527,13 @@ def set_up(conn: psycopg.Connection, *, db_name: str, user: str, password: str) 
     verb = sql.SQL("ALTER" if exists else "CREATE")
     conn.execute(sql.SQL("{} ROLE {} WITH {}").format(verb, role, attributes))
 
+    # Every lock taken from here on is held until the commit, and an ALTER TABLE takes the one
+    # that stops even reads: wait for it at most LOCK_TIMEOUT (audit QM-23).
+    conn.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(LOCK_TIMEOUT)))
     conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(schema))
     for table in TABLES:
         conn.execute(table.encode())
+    _update_action_check(conn)
 
     tables = sql.SQL("ALL TABLES IN SCHEMA {}").format(schema)
     statements: list[sql.Composed] = [
@@ -354,6 +546,10 @@ def set_up(conn: psycopg.Connection, *, db_name: str, user: str, password: str) 
         sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(database, role),
         sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(schema),
         sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(schema, role),
+        # pgvector's type and operator live in `public` (9.2's cache uses them by their full
+        # name). USAGE only lets the role find names there: it is granted no table in it, so
+        # Northwind's data stays out of reach. Its search_path still leaves `public` out.
+        sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role),
         # Start clean, then grant exactly this: rows only, so no DROP, ALTER or TRUNCATE.
         sql.SQL("REVOKE ALL ON {} FROM {}").format(tables, role),
         sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON {} TO {}").format(tables, role),
@@ -364,6 +560,90 @@ def set_up(conn: psycopg.Connection, *, db_name: str, user: str, password: str) 
     ]
     for statement in statements:
         conn.execute(statement)
+
+
+def actions_in(definition: str) -> set[str]:
+    """The quoted values in a CHECK as Postgres prints it (`pg_get_constraintdef`):
+    `CHECK ((action = ANY (ARRAY['ask'::text, 'rerun'::text])))` → {"ask", "rerun"}."""
+    return {value.replace("''", "'") for value in re.findall(r"'((?:[^']|'')*)'", definition)}
+
+
+def _update_action_check(conn: psycopg.Connection) -> None:
+    """Give audit_log the current action list, only if it has another one (audit QM-23).
+
+    Adding a CHECK reads every audit line under a lock that stops even reads, held until the
+    commit. So an unchanged list is left alone, and a new one is added NOT VALID (it checks new
+    lines only); `validate_pending` checks the old ones after the commit, under a lock that
+    lets the app go on reading and writing."""
+    row = conn.execute(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+        "WHERE conrelid = %s::regclass AND conname = 'audit_log_action_check'",
+        (f"{SCHEMA}.audit_log",),
+    ).fetchone()
+    if row is not None and actions_in(row[0]) == set(AUDIT_ACTIONS):
+        return
+    conn.execute(
+        f"""
+        ALTER TABLE {SCHEMA}.audit_log
+            DROP CONSTRAINT IF EXISTS audit_log_action_check,
+            ADD CONSTRAINT audit_log_action_check CHECK (action IN ({_ACTIONS_SQL})) NOT VALID
+        """.encode()
+    )
+
+
+def validate_pending(conn: psycopg.Connection) -> list[str]:
+    """Check the existing rows against every NOT VALID constraint in the schema, in the
+    caller's transaction (a new one, after set_up's commit). Returns their names.
+
+    VALIDATE CONSTRAINT reads the whole table, but its lock (SHARE UPDATE EXCLUSIVE) only stops
+    other schema changes and VACUUM, not the app's reads and writes. A constraint left NOT
+    VALID (this step failed, or never ran) still checks every new row; the next run retries.
+
+    Raises:
+        psycopg.errors.CheckViolation: an old row breaks it (the list dropped an action in use).
+    """
+    conn.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(LOCK_TIMEOUT)))
+    pending = conn.execute(
+        "SELECT t.relname, c.conname FROM pg_constraint AS c "
+        "JOIN pg_class AS t ON t.oid = c.conrelid "
+        "WHERE c.connamespace = %s::regnamespace AND NOT c.convalidated ORDER BY 1, 2",
+        (SCHEMA,),
+    ).fetchall()
+    for table, name in pending:
+        conn.execute(
+            sql.SQL("ALTER TABLE {} VALIDATE CONSTRAINT {}").format(
+                sql.Identifier(SCHEMA, table), sql.Identifier(name)
+            )
+        )
+    return [name for _table, name in pending]
+
+
+def build_indexes(conn: psycopg.Connection) -> list[str]:
+    """Build each missing LATER_INDEXES index CONCURRENTLY. Returns the names built.
+
+    The app reads and writes the table all the while (the build's lock, SHARE UPDATE EXCLUSIVE,
+    doesn't stop them). CONCURRENTLY can't run in a transaction, so this switches `conn`, which
+    must have none open, to autocommit. A build that fails half-way leaves the index INVALID:
+    never used, still kept up to date, and skipped by IF NOT EXISTS forever. So an invalid one is
+    dropped and built again.
+    """
+    conn.autocommit = True
+    conn.execute(sql.SQL("SET lock_timeout = {}").format(sql.Literal(BUILD_LOCK_TIMEOUT)))
+    built: list[str] = []
+    for name, target in LATER_INDEXES:
+        row = conn.execute(
+            "SELECT i.indisvalid FROM pg_index AS i JOIN pg_class AS c ON c.oid = i.indexrelid "
+            "WHERE c.relnamespace = %s::regnamespace AND c.relname = %s",
+            (SCHEMA, name),
+        ).fetchone()
+        if row is not None and row[0]:
+            continue
+        if row is not None:  # left INVALID by a build that failed
+            conn.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {SCHEMA}.{name}".encode())
+        create = f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {SCHEMA}.{target}"
+        conn.execute(create.encode())
+        built.append(name)
+    return built
 
 
 def give_unowned_rows_to(conn: psycopg.Connection, email: str) -> int:
@@ -422,6 +702,19 @@ def main() -> int:
             if args.owner:
                 changed = give_unowned_rows_to(conn, args.owner)
                 logger.info("Gave %d unowned rows to %s.", changed, args.owner)
+            conn.commit()  # saved; the slow parts come next, none of them blocks the app
+            for name in validate_pending(conn):
+                logger.info("Checked the existing rows against %s.", name)
+            conn.commit()
+            for name in build_indexes(conn):
+                logger.info("Built the index %s.", name)
+    except errors.LockNotAvailable:
+        logger.error(
+            "A table stayed in use for too long (lock_timeout), so setup stopped instead of "
+            "making the app wait. Run it again, in a quieter moment: it only adds what is still "
+            "missing."
+        )
+        return 1
     except (ConfigError, psycopg.Error) as exc:
         logger.error("Setting up the app's storage failed: %s", exc)
         return 1

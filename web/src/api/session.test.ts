@@ -12,6 +12,7 @@ import {
   safeNext,
   setSession,
   takeSessionEnded,
+  updateUser,
   type TokenResponse,
   type WorkspaceChange,
 } from './session'
@@ -208,6 +209,23 @@ describe('another workspace (U7.1d)', () => {
     expect(getSession()?.user.workspace).toEqual(ELSEWHERE)
   })
 
+  it('a request sent before the page-load check finished goes again once logged in', async () => {
+    // Seen on the production build (6.2): the history rail asked before the refresh came back,
+    // got a 401, and showed "History couldn't be loaded" until the next page load.
+    resetAuth()
+    const seen = recordAuth('/api/conversations', () =>
+      seen.at(-1) === 'Bearer renewed'
+        ? HttpResponse.json({ conversations: [] })
+        : HttpResponse.json({ error: 'not_authenticated', message: 'x' }, { status: 401 }),
+    )
+    server.use(http.post(AUTH_URL.refresh, () => HttpResponse.json(tokens('renewed'))))
+
+    const response = await authFetch(new Request(`${ORIGIN}/api/conversations`))
+
+    expect(response.status).toBe(200)
+    expect(seen).toEqual([null, 'Bearer renewed'])
+  })
+
   it('/auth/me and the other token routes refresh on a 401, like any route', async () => {
     let refreshes = 0
     const seen = recordAuth(AUTH_URL.me, () =>
@@ -265,6 +283,50 @@ describe('another workspace (U7.1d)', () => {
     await Promise.all([checkMe(), checkMe(), checkMe()])
 
     expect(seen).toHaveLength(1)
+  })
+
+  // Audit QM-26: the late reply described the old workspace, and put its user back on the new
+  // session (which then "moved" back to the old workspace, with the new one's token).
+  it('a /me reply that arrives after a workspace switch is ignored', async () => {
+    let reply = () => {}
+    const replied = new Promise<void>((resolve) => {
+      reply = resolve
+    })
+    const seen: (string | null)[] = []
+    server.use(
+      http.get(AUTH_URL.me, async ({ request }) => {
+        seen.push(request.headers.get('Authorization'))
+        await replied
+        return HttpResponse.json({ ...mockUser, role: 'viewer' })
+      }),
+    )
+    const changes: WorkspaceChange[] = []
+    const stop = onWorkspaceChange((change) => changes.push(change))
+
+    const checking = checkMe() // sent now, with the first workspace's token
+    const other = { accessToken: 'other-token', user: { ...mockUser, workspace: ELSEWHERE } }
+    setSession(other, { chosen: true })
+    reply()
+    await checking
+    stop()
+
+    expect(seen).toEqual(['Bearer mock-access-token'])
+    expect(getSession()).toEqual(other)
+    expect(changes).toHaveLength(1) // the switch; never back
+  })
+})
+
+describe('updateUser', () => {
+  it('takes the user the API gave for the current token', () => {
+    updateUser({ ...mockUser, role: 'viewer' }, mockSession.accessToken)
+
+    expect(getSession()?.user.role).toBe('viewer')
+  })
+
+  it('ignores one given for a token the session no longer has', () => {
+    updateUser({ ...mockUser, role: 'viewer' }, 'an-older-token')
+
+    expect(getSession()).toEqual(mockSession)
   })
 })
 

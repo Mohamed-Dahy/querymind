@@ -1,0 +1,18 @@
+# The API image's build context (6.2). An allow-list: everything is left out, then only what
+# the Dockerfile copies is let back in. So a new file (a .env copy, notes, a dataset) can never
+# slip into the image by accident. The web image has its own, in web/.dockerignore.
+**
+
+!pyproject.toml
+!uv.lock
+!src/
+!semantic_layer/
+!evals/snapshot.json
+!data/seed_northwind.py
+!data/seed_chinook.py
+!data/setup_app_db.py
+!scripts/build_index.py
+
+# Even inside the folders let back in:
+**/__pycache__
+**/*.py[cod]

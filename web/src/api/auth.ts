@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 
 import { api, call } from './client'
 import type { components } from './schema'
-import { fromTokens, refreshDone, setSession, type Session } from './session'
+import { fromTokens, refreshDone, setSession, withoutRefreshes, type Session } from './session'
 
 // The login routes (U7.1, PLAN 5.1). The session itself (token in memory, refresh, authFetch) is in
 // session.ts, which the API client uses; this file uses the client, so the two don't import each other.
@@ -34,15 +34,26 @@ export async function signUp(body: SignupRequest): Promise<Session> {
   return next
 }
 
-/** POST /auth/logout, then forget the session here, even if the API couldn't be reached. */
-export async function logOut(): Promise<void> {
-  try {
-    await call(AUTH_TIMEOUT_MS, undefined, (signal) => api.POST('/auth/logout', { signal }))
-  } catch {
-    // The cookie may outlive this (it expires on its own); this tab is logged out either way.
-  } finally {
-    setSession(null)
-  }
+/**
+ * POST /auth/logout, then forget the session here, even if the API couldn't be reached. No refresh
+ * runs meanwhile (withoutRefreshes): one under way is waited for, so the logout ends the newest
+ * cookie (audit QM-27).
+ *
+ * Resolves to whether the server ended the session. false: the refresh cookie (httpOnly, so this
+ * page can't delete it) may still be in the browser, and the next page load would log the same
+ * person in again. The caller says so. Only the cookie is needed, so trying again works logged out.
+ */
+export async function logOut(): Promise<boolean> {
+  return withoutRefreshes(async () => {
+    try {
+      await call(AUTH_TIMEOUT_MS, undefined, (signal) => api.POST('/auth/logout', { signal }))
+      return true
+    } catch {
+      return false
+    } finally {
+      setSession(null)
+    }
+  })
 }
 
 // --- Workspaces (U7.1d, PLAN 5.12): every login can belong to several -----------------------------

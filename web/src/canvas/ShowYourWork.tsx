@@ -23,6 +23,8 @@ const WHAT_WENT_WRONG: Record<FailedKind, string> = {
   db_error: 'The database rejected it.',
   timeout: 'It took too long.',
   suspicious: 'It ran, but the result looked wrong.',
+  too_heavy: 'The database said it was too heavy to run.',
+  too_large: 'It ran, but the result was too large to send.',
 }
 
 /** Which tables the LLM saw, in a sentence. */

@@ -8,11 +8,14 @@ from uuid import UUID
 import pytest
 from fastapi.testclient import TestClient
 
+from querymind.agent import failed_sql
 from querymind.agent.schemas import Clarification, ClarificationRequest
 from querymind.api.main import create_app
 from querymind.api.routes import ask_stream
 from querymind.api.schemas import AskRequest
 from querymind.llm import LLMProviderError
+from querymind.llm.tracing import NoTracer
+from querymind.safety.errors import UnsafeSqlError
 from querymind.store.audit import AuditEntry, AuditRecord
 from querymind.store.errors import StoreUnavailableError
 from tests.auth_helpers import OTHER_USER, TEST_USER, make_tokens, signed_in
@@ -156,6 +159,8 @@ def test_a_stopped_stream_is_written_as_cancelled() -> None:
         None,
         None,  # table access: none (every table)
         None,  # row scopes: none (every row)
+        NoTracer(),  # 9.1: tracing off
+        None,  # 9.5: no feedback store (YAML examples only)
     )
 
     next(events)  # the first step arrived, then the client went away
@@ -302,3 +307,46 @@ def test_without_an_audit_store_it_says_so() -> None:
         response = api.get("/admin/audit")
 
     assert response.status_code == 503
+
+
+# --- The SQL of a failed or stopped question (audit QM-15) -------------------------------------
+
+
+def test_a_refused_question_s_line_holds_the_refused_sql() -> None:
+    refused = UnsafeSqlError("Only SELECT queries are allowed.")
+    failed_sql.attach(refused, "DELETE FROM orders")  # what the pipeline does when it gives up
+    audit = FakeAudit()
+    with client(audit, pipeline=FakePipeline(error=refused)) as api:
+        response = api.post("/ask", json={"question": "Delete the old orders"})
+
+    assert response.json()["error"] == "unsafe_sql"
+    [line] = audit.lines
+    assert (line.outcome, line.sql) == ("unsafe_sql", "DELETE FROM orders")
+
+
+@pytest.mark.parametrize(("events_read", "sql"), [(1, None), (2, "SELECT 1")])
+def test_a_stopped_stream_s_line_holds_the_sql_it_had_shown(
+    events_read: int, sql: str | None
+) -> None:
+    audit = FakeAudit()
+    events = ask_stream(
+        AskRequest(question="q"),
+        TEST_USER,
+        FakeStreamingPipeline(),
+        [],
+        None,
+        audit,  # type: ignore[arg-type]
+        None,
+        None,
+        None,
+        None,
+        NoTracer(),
+        None,
+    )
+
+    for _ in range(events_read):  # a step, then (2) the SQL event
+        next(events)
+    events.close()
+
+    [line] = audit.lines
+    assert (line.outcome, line.sql) == ("cancelled", sql)

@@ -4,14 +4,16 @@ The routes know who is asking (the token) and how the request ended (a reply, an
 closed stream), so they write the line. The pipeline's own `querymind.audit` log line stays as it
 is: evals and scripts, which have no user, keep using it.
 
-A line that can't be written is logged as a warning and the request goes on: the answer is
-already paid for. (The pipeline's log line is the second record of it.)
+A line that can't be written is logged as an error (audit QM-15: a gap in the audit log needs
+someone's attention) and the request goes on: the answer is already paid for. (The pipeline's
+log line is the second record of it.)
 """
 
 import logging
 import time
 from uuid import UUID
 
+from querymind.agent import failed_sql
 from querymind.api.errors import error_response
 from querymind.api.schemas import AskResponse, ClarificationResponse, RefusalResponse
 from querymind.auth.tokens import AuthUser
@@ -28,7 +30,7 @@ def write(audit: AuditStore | None, entry: AuditEntry) -> None:
     try:
         audit.record(entry)
     except StoreError:
-        logger.warning(
+        logger.error(
             "audit line not written",
             extra={"action": entry.action, "outcome": entry.outcome, "user_id": str(entry.user_id)},
         )
@@ -45,10 +47,12 @@ def for_reply(
     conversation_id: UUID,
     started: float,
     connection_id: UUID | None = None,
+    trace_id: str | None = None,
 ) -> AuditEntry:
     """A question that got a reply: its kind is the outcome; an answer adds its SQL and size."""
     answer = reply if isinstance(reply, AskResponse) else None
     usage = reply.usage
+    cached = answer.cache if answer else None
     return AuditEntry(
         action="ask",
         outcome=reply.kind,
@@ -68,6 +72,13 @@ def for_reply(
         input_tokens=usage.input_tokens if usage else None,
         output_tokens=usage.output_tokens if usage else None,
         cost_usd=usage.cost_usd if usage else None,
+        trace_id=trace_id,
+        # 9.2: a reused answer says so, and what it saved (the cache's hit rate and savings).
+        detail=(
+            f"answer cache: similarity {cached.similarity:.3f}, saved ${cached.saved_usd or 0:.6f}"
+            if cached
+            else None
+        ),
     )
 
 
@@ -81,8 +92,13 @@ def for_error(
     conversation_id: UUID | None = None,
     sql: str | None = None,
     connection_id: UUID | None = None,
+    trace_id: str | None = None,
 ) -> AuditEntry:
-    """A request that failed: the API's error code is the outcome, its safe message the detail."""
+    """A request that failed: the API's error code is the outcome, its safe message the detail.
+
+    `sql`: given by the caller (a re-run, a watch), else the SQL the agent last tried, noted on the
+    exception by the pipeline (audit QM-15), e.g. the query an `unsafe_sql` line refused.
+    """
     _, body = error_response(exc)
     return AuditEntry(
         action=action,
@@ -91,9 +107,10 @@ def for_error(
         conversation_id=conversation_id,
         connection_id=connection_id,
         question=question,
-        sql=sql,
+        sql=sql if sql is not None else failed_sql.of(exc),
         duration_ms=elapsed_ms(started),
         user_id=user.user_id,
         workspace_id=user.workspace_id,
         email=user.email,
+        trace_id=trace_id,
     )

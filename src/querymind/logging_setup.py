@@ -9,6 +9,9 @@ prints them too:
 
 One JSON object per line is also what log tools (CloudWatch in Phase 6) search best.
 
+uvicorn's own loggers (startup, errors, one access line per request) get the same handler (audit
+QM-17): otherwise they print plain text, past the redaction below.
+
 Secrets (5.7): every line also passes `RedactSecrets`, a last line of defence that hides anything
 shaped like an API key, a bearer token or a password in a connection string, wherever it is in the
 record (message, extra fields, traceback). The first line of defence is that secrets stay
@@ -109,8 +112,14 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(entry, default=str, ensure_ascii=False)
 
 
+# The server's loggers (uvicorn sets them up before it imports the app; we replace their handlers
+# here). "uvicorn.error" is uvicorn's general log, not only errors.
+SERVER_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+
+
 def configure_logging(level: int = logging.INFO) -> None:
-    """Send all `querymind` logs to the console as JSON lines. Call once at app start."""
+    """Send all `querymind` and uvicorn logs to the console as JSON lines, secrets redacted.
+    Call once at app start."""
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     handler.addFilter(RedactSecrets())
@@ -118,3 +127,7 @@ def configure_logging(level: int = logging.INFO) -> None:
     logger.handlers = [handler]  # replace, so calling twice (e.g. --reload) doesn't duplicate
     logger.setLevel(level)
     logger.propagate = False
+    for name in SERVER_LOGGERS:
+        server = logging.getLogger(name)
+        server.handlers = [handler]  # their levels stay uvicorn's (--log-level)
+        server.propagate = False  # each line once: not again through "uvicorn" or the root

@@ -104,7 +104,7 @@ describe('CanvasPage', () => {
     expect(terms[0]?.nextElementSibling).toHaveTextContent('Northwind + Chinook')
 
     // The box comes before the examples in the page, so Tab reaches it first (keyboard order
-    // matches what you see), and Ask is the next stop before the first example.
+    // matches what you see); then Ask and "Build a board" (7.3), before the first example.
     const firstExample = screen.getByRole('button', { name: 'How many customers are there?' })
     expect(
       box.compareDocumentPosition(firstExample) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -112,6 +112,8 @@ describe('CanvasPage', () => {
     box.focus()
     await user.tab()
     expect(screen.getByRole('button', { name: 'Ask' })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Build a board' })).toHaveFocus()
     await user.tab()
     expect(firstExample).toHaveFocus()
   })
@@ -347,7 +349,8 @@ describe('CanvasPage', () => {
   })
 
   it('an answer from the fallback has no rail: there were no steps to show', async () => {
-    server.use(http.post(STREAM_URL, () => HttpResponse.error()))
+    // A proxy's 502 without our body: the one kind of break that falls back (audit QM-28).
+    server.use(http.post(STREAM_URL, () => new HttpResponse(null, { status: 502 })))
     const user = userEvent.setup()
     renderApp('/')
 
@@ -357,10 +360,10 @@ describe('CanvasPage', () => {
     expect(screen.queryByRole('list', { name: 'Agent steps' })).not.toBeInTheDocument()
   })
 
-  it('a stream that breaks before any event falls back to POST /ask, and answers', async () => {
+  it('a proxy that can’t hand the stream on: falls back to POST /ask once, and answers', async () => {
     let plain = 0
     server.use(
-      http.post(STREAM_URL, () => HttpResponse.error()),
+      http.post(STREAM_URL, () => new HttpResponse(null, { status: 502 })),
       http.post(ASK_URL, async ({ request }) => {
         plain += 1
         return HttpResponse.json(replyFor((await request.json()) as AskRequest))

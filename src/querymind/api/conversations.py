@@ -19,16 +19,14 @@ from querymind.api.deps import (
     ManagesConversations,
     RowScopes,
     TableAccess,
-    allowed_tables,
     get_audit,
     get_conversation_pipeline,
     get_pipelines,
     get_store,
     limit_reruns,
-    masks_pii,
     owner_of,
-    row_scope_of,
 )
+from querymind.api.rerun import rerun_for
 from querymind.api.schemas import (
     AskReply,
     ConversationDetail,
@@ -38,6 +36,7 @@ from querymind.api.schemas import (
     RerunResponse,
     SavedTurnResponse,
 )
+from querymind.insights.charts import pick_chart
 from querymind.store.audit import AuditEntry, AuditStore
 from querymind.store.conversations import ConversationStore, ConversationSummary, SavedTurn
 from querymind.store.errors import StoreUnavailableError, TurnNotFoundError
@@ -163,19 +162,16 @@ def rerun_turn(
         if sql is None:
             raise TurnNotFoundError("This turn has no SQL to run.")
         _, database = store.database_of(conversation_id, owner=owner)
-        # No LLM call, so no key needed: the database's own pipeline, or the demo's.
-        runner: ManagesConversations = (
-            pipelines.for_database(user.workspace_id, database)
-            if pipelines is not None and database is not None
-            else pipeline
-        )
-        result = runner.rerun(
-            question,
-            sql,
-            conversation_id=str(conversation_id),
-            allowed_tables=allowed_tables(access, user, database),  # 5.2
-            mask_pii=masks_pii(user),  # 5.4
-            row_scope=row_scope_of(scopes, user),  # 5.3
+        result = rerun_for(
+            user,
+            question=question,
+            sql=sql,
+            database=database,
+            conversation_id=conversation_id,
+            pipeline=pipeline,
+            pipelines=pipelines,
+            access=access,
+            scopes=scopes,
         )
     except Exception as exc:
         line = audit_trail.for_error(
@@ -214,4 +210,5 @@ def rerun_turn(
         masked_columns=result.masked_columns,
         row_scope=result.row_scope,
         ran_at=datetime.now(UTC),
+        chart=pick_chart(result),
     )

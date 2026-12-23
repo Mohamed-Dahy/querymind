@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from querymind.api.main import create_app
 from querymind.api.ratelimit import RateLimits
-from querymind.store.accounts import Account
+from querymind.store.accounts import LoginMatch
 from tests.auth_helpers import TEST_USER, KnownAccounts, make_tokens
 from tests.unit.test_api import FakePipeline
 from tests.unit.test_api_auth import COOKIES, PASSWORD, FakeAccounts
@@ -93,7 +93,7 @@ class CountingAccounts(FakeAccounts):
         super().__init__()
         self.lookups = 0
 
-    def find_login(self, email: str) -> tuple[Account, str] | None:
+    def find_login(self, email: str) -> LoginMatch | None:
         self.lookups += 1
         return super().find_login(email)
 

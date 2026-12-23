@@ -111,6 +111,11 @@ export function saveMockConnection(request: SaveConnectionRequest): ConnectionIn
   return info
 }
 
+/** What the roles other than admin get, as from the real API (audit QM-08): no address, no login. */
+export function withoutAddress(connection: ConnectionInfo): ConnectionInfo {
+  return { ...connection, host: null, port: null, dbname: null, user: null }
+}
+
 export function testMockConnection(id: string): ConnectionInfo | null {
   const all = loadMockConnections()
   const found = all.find((connection) => connection.id === id)

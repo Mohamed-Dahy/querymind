@@ -85,7 +85,7 @@ def make_role(settings: Settings, admin: psycopg.Connection) -> Iterator[MakeRol
 
 
 def problems_of(spec: ConnectionSpec) -> list[str]:
-    with connect_remote(spec, PASSWORD, allow_private=True) as conn:
+    with connect_remote(spec, PASSWORD, allow_private=True, statement_timeout_s=10) as conn:
         return read_only_problems(conn)
 
 
@@ -93,7 +93,7 @@ def test_a_login_that_can_only_read_passes(make_role: MakeRole) -> None:
     spec = make_role()
 
     assert problems_of(spec) == []
-    with connect_remote(spec, PASSWORD, allow_private=True) as conn:
+    with connect_remote(spec, PASSWORD, allow_private=True, statement_timeout_s=10) as conn:
         check_read_only(conn)  # no error
 
 
@@ -148,7 +148,7 @@ def test_the_refusal_lists_every_problem(make_role: MakeRole) -> None:
     spec = make_role("GRANT INSERT ON public.orders TO {role}", attributes="CREATEDB")
 
     with (
-        connect_remote(spec, PASSWORD, allow_private=True) as conn,
+        connect_remote(spec, PASSWORD, allow_private=True, statement_timeout_s=10) as conn,
         pytest.raises(WritableLoginError) as refused,
     ):
         check_read_only(conn)
@@ -162,7 +162,7 @@ def test_the_session_itself_refuses_writes_even_for_a_writer(make_role: MakeRole
     spec = make_role("GRANT INSERT, DELETE ON public.region TO {role}")
 
     with (
-        connect_remote(spec, PASSWORD, allow_private=True) as conn,
+        connect_remote(spec, PASSWORD, allow_private=True, statement_timeout_s=10) as conn,
         pytest.raises(errors.ReadOnlySqlTransaction),
     ):
         conn.execute("DELETE FROM public.region WHERE false")

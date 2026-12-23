@@ -9,14 +9,17 @@ removed here and the database refuses them too (a CHECK in data/setup_app_db.py)
 fresh rows instead. The answer text and the SQL are kept. For a user whose personal data is
 masked (5.4) the answer was written from masked rows, and the SQL can't filter on a personal
 column, so neither quotes a personal value; a re-run is masked again. An admin's turns, kept
-unmasked, stay theirs: conversations are per user.
+unmasked, stay theirs: conversations are per user and workspace.
 
 Every query has its parameters passed separately, so nothing a user typed can become SQL.
 
 Since 5.1 every conversation and saved question has an owner (a user, in a workspace), and every
 method takes the `Owner` asking: someone else's conversation reads as "doesn't exist", the same
-404 as a wrong id, so ids can't be probed. Rows saved before logins have no owner and are seen by
-nobody until `data/setup_app_db.py --owner` gives them to someone.
+404 as a wrong id, so ids can't be probed. The owner is both parts (audit QM-05): your own
+conversation from another workspace is missing too, so someone removed from a workspace can't
+read what they asked in it, and nothing saved in one workspace shows up in another. Rows saved
+before logins have no owner and are seen by nobody until `data/setup_app_db.py --owner` gives
+them to someone.
 """
 
 import logging
@@ -199,6 +202,7 @@ class ConversationStore:
                 VALUES (%(id)s, %(title)s, %(user)s, %(workspace)s, %(connection)s)
                 ON CONFLICT (id) DO UPDATE SET updated_at = now()
                 WHERE conversations.user_id = %(user)s
+                  AND conversations.workspace_id = %(workspace)s
                   AND conversations.connection_id IS NOT DISTINCT FROM %(connection)s
                 RETURNING id
                 """,
@@ -212,10 +216,10 @@ class ConversationStore:
             ).fetchone()
             if mine is None:
                 place = conn.execute(
-                    "SELECT user_id FROM querymind_app.conversations WHERE id = %s",
+                    "SELECT user_id, workspace_id FROM querymind_app.conversations WHERE id = %s",
                     (conversation_id,),
                 ).fetchone()
-                if place is not None and place[0] == owner.user_id:
+                if place is not None and _is_owner(place, owner):
                     raise ConversationOtherDatabaseError(_OTHER_DATABASE)
                 raise ConversationNotFoundError(_NOT_FOUND)
             row = conn.execute(
@@ -251,7 +255,7 @@ class ConversationStore:
         query = f"""
             SELECT {_SUMMARY_COLUMNS}
             FROM querymind_app.conversations AS c
-            WHERE c.user_id = %(user)s AND (
+            WHERE c.user_id = %(user)s AND c.workspace_id = %(workspace)s AND (
                 %(search)s::text IS NULL
                 OR c.title ILIKE %(like)s ESCAPE '\\'
                 OR EXISTS (
@@ -269,6 +273,7 @@ class ConversationStore:
                     query.encode(),
                     {
                         "user": owner.user_id,
+                        "workspace": owner.workspace_id,
                         "search": search,
                         "like": like_pattern(search or ""),
                         "limit": limit + 1,  # one extra says whether another page exists
@@ -324,14 +329,19 @@ class ConversationStore:
         """
         with self._transaction() as conn:
             found = conn.execute(
-                "SELECT user_id, connection_id FROM querymind_app.conversations WHERE id = %s",
+                """
+                SELECT user_id, workspace_id, connection_id FROM querymind_app.conversations
+                WHERE id = %s
+                """,
                 (conversation_id,),
             ).fetchone()
+        # Only an id with no row at all is new. Someone else's conversation, or yours from another
+        # workspace, must raise: taken as new, the agent would load its turns as memory.
         if found is None:
             return False, None
-        if found[0] != owner.user_id:
+        if not _is_owner(found, owner):
             raise ConversationNotFoundError(_NOT_FOUND)
-        return True, found[1]
+        return True, found[2]
 
     def check_owner(self, conversation_id: UUID, *, owner: Owner) -> None:
         """Fine if the id is this owner's conversation or no conversation yet (a new one).
@@ -343,9 +353,10 @@ class ConversationStore:
         """
         with self._transaction() as conn:
             found = conn.execute(
-                "SELECT user_id FROM querymind_app.conversations WHERE id = %s", (conversation_id,)
+                "SELECT user_id, workspace_id FROM querymind_app.conversations WHERE id = %s",
+                (conversation_id,),
             ).fetchone()
-        if found is not None and found[0] != owner.user_id:
+        if found is not None and not _is_owner(found, owner):
             raise ConversationNotFoundError(_NOT_FOUND)
 
     def recent_turns(self, conversation_id: UUID, *, limit: int) -> list[SavedTurn]:
@@ -373,7 +384,7 @@ class ConversationStore:
         query = f"""
             UPDATE querymind_app.conversations AS c
             SET title = COALESCE(%(title)s, title), pinned = COALESCE(%(pinned)s, pinned)
-            WHERE id = %(id)s AND user_id = %(user)s
+            WHERE id = %(id)s AND user_id = %(user)s AND workspace_id = %(workspace)s
             RETURNING {_SUMMARY_COLUMNS}
         """
         with self._transaction() as conn:
@@ -384,6 +395,7 @@ class ConversationStore:
                     {
                         "id": conversation_id,
                         "user": owner.user_id,
+                        "workspace": owner.workspace_id,
                         "title": title,
                         "pinned": pinned,
                     },
@@ -403,10 +415,11 @@ class ConversationStore:
         with self._transaction() as conn:
             deleted = conn.execute(
                 """
-                DELETE FROM querymind_app.conversations WHERE id = %s AND user_id = %s
+                DELETE FROM querymind_app.conversations
+                WHERE id = %s AND user_id = %s AND workspace_id = %s
                 RETURNING id
                 """,
-                (conversation_id, owner.user_id),
+                (conversation_id, owner.user_id, owner.workspace_id),
             ).fetchone()
         if deleted is None:
             raise ConversationNotFoundError(_NOT_FOUND)
@@ -427,11 +440,12 @@ class ConversationStore:
                     SELECT t.conversation_id, t.n, t.question, t.created_at
                     FROM querymind_app.turns AS t
                     JOIN querymind_app.conversations AS c ON c.id = t.conversation_id
-                    WHERE c.user_id = %s AND t.reply->'tables_used' ? %s
+                    WHERE c.user_id = %s AND c.workspace_id = %s
+                      AND t.reply->'tables_used' ? %s
                       AND c.connection_id IS NOT DISTINCT FROM %s
                     ORDER BY t.created_at DESC, t.conversation_id, t.n LIMIT %s
                     """,
-                    (owner.user_id, table, connection_id, limit),
+                    (owner.user_id, owner.workspace_id, table, connection_id, limit),
                 )
                 .fetchall()
             )
@@ -444,17 +458,17 @@ class ConversationStore:
                 .execute(
                     """
                     SELECT id, question, created_at FROM querymind_app.saved_questions
-                    WHERE user_id = %s
+                    WHERE user_id = %s AND workspace_id = %s
                     ORDER BY created_at DESC, id LIMIT %s
                     """,
-                    (owner.user_id, MAX_SAVED_QUESTIONS),
+                    (owner.user_id, owner.workspace_id, MAX_SAVED_QUESTIONS),
                 )
                 .fetchall()
             )
 
     def add_saved_question(self, question: str, *, owner: Owner) -> SavedQuestion:
-        """Save a question. The same words saved twice by one owner stay one row, with its first
-        date.
+        """Save a question. The same words saved twice by one owner (user and workspace) stay one
+        row, with its first date.
 
         `DO UPDATE` changes nothing here, but unlike `DO NOTHING` it returns the row that exists.
         """
@@ -465,7 +479,8 @@ class ConversationStore:
                     """
                     INSERT INTO querymind_app.saved_questions (question, user_id, workspace_id)
                     VALUES (%s, %s, %s)
-                    ON CONFLICT (user_id, md5(question)) DO UPDATE SET question = EXCLUDED.question
+                    ON CONFLICT (user_id, workspace_id, md5(question))
+                    DO UPDATE SET question = EXCLUDED.question
                     RETURNING id, question, created_at
                     """,
                     (question, owner.user_id, owner.workspace_id),
@@ -480,8 +495,11 @@ class ConversationStore:
         """Remove a saved question. Already gone (or someone else's) is fine: nothing to remove."""
         with self._transaction() as conn:
             conn.execute(
-                "DELETE FROM querymind_app.saved_questions WHERE id = %s AND user_id = %s",
-                (saved_id, owner.user_id),
+                """
+                DELETE FROM querymind_app.saved_questions
+                WHERE id = %s AND user_id = %s AND workspace_id = %s
+                """,
+                (saved_id, owner.user_id, owner.workspace_id),
             )
 
     def _summary(
@@ -489,11 +507,11 @@ class ConversationStore:
     ) -> ConversationSummary:
         query = f"""
             SELECT {_SUMMARY_COLUMNS} FROM querymind_app.conversations AS c
-            WHERE id = %s AND user_id = %s
+            WHERE id = %s AND user_id = %s AND workspace_id = %s
         """
         found = (
             conn.cursor(row_factory=class_row(ConversationSummary))
-            .execute(query.encode(), (conversation_id, owner.user_id))
+            .execute(query.encode(), (conversation_id, owner.user_id, owner.workspace_id))
             .fetchone()
         )
         if found is None:
@@ -512,6 +530,11 @@ class ConversationStore:
             )
             .fetchall()
         )
+
+
+def _is_owner(row: Sequence[Any], owner: Owner) -> bool:
+    """Whether a row that starts (user_id, workspace_id) is this owner's: both parts must match."""
+    return bool(row[0] == owner.user_id and row[1] == owner.workspace_id)
 
 
 def turn_from_saved(saved: SavedTurn) -> Turn:

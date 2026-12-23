@@ -44,20 +44,23 @@ Every question writes one structured "ask" log line with the outcome, every SQL 
 which tables the LLM was shown (CLAUDE.md §8.7; the real audit table arrives in Phase 5).
 """
 
+import hashlib
 import logging
 import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import AbstractContextManager, closing, nullcontext
 from typing import Any, cast
+from uuid import UUID
 
 import psycopg
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+from querymind.agent import failed_sql
 from querymind.agent.confidence import score_confidence
 from querymind.agent.events import AgentEvent, Finished, TraceBuilder, shown_schema
 from querymind.agent.graph import FIXABLE_ERRORS, build_graph, failed_attempt
@@ -66,20 +69,32 @@ from querymind.agent.schemas import (
     AnswerSource,
     AskResult,
     ClarificationRequest,
+    LearnedExample,
     LLMUsage,
     Refusal,
     SqlAttempt,
     Turn,
 )
 from querymind.agent.state import CHECKPOINT_TYPES, AgentContext, AgentState, new_turn, require
+from querymind.cache.answer_cache import AnswerCache, CachedAnswer, CacheScope
 from querymind.config import ConfigError, Settings
 from querymind.db.connection import connect_readonly
-from querymind.db.errors import DatabaseUnavailableError, QueryExecutionError, QueryTimeoutError
+from querymind.db.errors import (
+    DatabaseUnavailableError,
+    QueryExecutionError,
+    QueryTimeoutError,
+    QueryTooHeavyError,
+    ResultTooLargeError,
+)
 from querymind.db.executor import QueryResult, execute_query
+from querymind.db.query_cost import cost_limits
 from querymind.db.schema import SchemaInfo, read_row_counts, read_schema
+from querymind.insights.board import BoardPlan, plan_board
+from querymind.insights.change import ChangeRequest
 from querymind.llm import LLMProvider
-from querymind.llm.embeddings import EmbeddingProvider
+from querymind.llm.embeddings import EmbeddingProvider, MemoEmbeddings
 from querymind.llm.prices import Prices, cost_usd, known_prices
+from querymind.llm.tracing import RunTrace
 from querymind.llm.usage import MeteredLLM, UsageMeter
 from querymind.safety.errors import UnsafeSqlError
 from querymind.safety.permissions import NoPermittedTablesError
@@ -99,6 +114,9 @@ from querymind.semantic.index import (
 from querymind.semantic.loader import check_against, load_semantic_layers
 from querymind.semantic.models import SemanticLayer, answer_sources
 from querymind.semantic.retrieval import SchemaCatalog, SchemaRetriever
+
+# 9.5: (question, how many) → the asker's workspace's learned examples for this database.
+LearnedExamples = Callable[[str, int], Sequence[LearnedExample]]
 
 logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("querymind.audit")
@@ -128,6 +146,9 @@ class Pipeline:
         dictionary: DataDictionary | None = None,
         saved_index: SavedDatabaseIndex | None = None,
         prices: Prices | None = None,
+        small_llm: LLMProvider | None = None,
+        answer_cache: AnswerCache | None = None,
+        cache_connection: UUID | None = None,
     ) -> None:
         """`connect` must open a *read-only* connection; it's a parameter so tests can swap it.
 
@@ -141,6 +162,11 @@ class Pipeline:
         first question, so a dropped table or column is simply left out. `saved_index` (5.10b): that
         database's schema index lives in the app database and is searched by keyword only.
         `prices` (5.8b) prices each run's tokens; None = the package's list (llm/prices.yaml).
+        `small_llm` (9.3): a cheaper model on the same key as `llm`, for easy questions and the
+        light steps (agent/router.py). Only the pipeline's own key routes: a run on a workspace's
+        own key (`ask(llm=…)`) uses that one model for everything. None = no routing.
+        `answer_cache` (9.2): first questions are looked up there and good answers kept; its
+        scope is this database (`cache_connection`, None = the demo). None = no cache.
 
         Raises:
             ConfigError: SCHEMA_RETRIEVAL=on without an embedding provider (GOOGLE_API_KEY), or a
@@ -154,13 +180,18 @@ class Pipeline:
         self._llm = llm
         self._settings = settings
         self._connect = connect
-        self._embeddings = embeddings
+        # 9.2: memoized, so the cache and schema retrieval embed each question once.
+        self._embeddings = MemoEmbeddings(embeddings) if embeddings is not None else None
+        self._answer_cache = answer_cache if settings.answer_cache else None
+        self._cache_connection = cache_connection
+        self._schema_tag_value: str | None = None
         self._index_table = index_table
         self._history_loader = history_loader
         self._source = source
         self._dictionary = dictionary
         self._saved_index = saved_index
         self._prices = prices or known_prices()
+        self._small_llm = small_llm
         # The serializer may only rebuild our own state classes from a saved checkpoint.
         serde = JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_TYPES)
         self._checkpointer = InMemorySaver(serde=serde)
@@ -190,6 +221,9 @@ class Pipeline:
         allowed_tables: frozenset[str] | None = None,
         mask_pii: bool = False,
         row_scope: RowScope = None,
+        change: ChangeRequest | None = None,
+        trace: RunTrace | None = None,
+        learned_examples: LearnedExamples | None = None,
     ) -> AgentReply:
         """Answer one question, or ask back when it's ambiguous, or refuse a change request.
 
@@ -211,6 +245,16 @@ class Pipeline:
         `row_scope` (5.3): the rows this user may see (None = every row), for the database's
         row-level security.
 
+        `change` (7.2): a "Why did it change?" follow-up. The SQL must return the breakdown's
+        rows (insights/change.py); there is no LLM summary (the breakdown's own sentence is the
+        answer, written by the API).
+
+        `trace` (9.1): every LLM call of the run becomes a generation in it (llm/tracing.py). The
+        caller started it and ends it; None = not traced.
+
+        `learned_examples` (9.5): (question, how many) → the asker's workspace's approved examples
+        for this database. The pipeline is shared by workspaces, so the caller binds the workspace.
+
         Raises:
             ValueError: the question is empty.
             NoPermittedTablesError: `allowed_tables` leaves no table of this database.
@@ -227,6 +271,9 @@ class Pipeline:
             allowed_tables=allowed_tables,
             mask_pii=mask_pii,
             row_scope=row_scope,
+            change=change,
+            trace=trace,
+            learned_examples=learned_examples,
         )
         with closing(run) as events:
             for event in events:
@@ -244,6 +291,9 @@ class Pipeline:
         allowed_tables: frozenset[str] | None = None,
         mask_pii: bool = False,
         row_scope: RowScope = None,
+        change: ChangeRequest | None = None,
+        trace: RunTrace | None = None,
+        learned_examples: LearnedExamples | None = None,
     ) -> Generator[AgentEvent | Finished]:
         """The same run as `ask()`, reporting as it goes. The last item is `Finished(reply)`.
 
@@ -254,6 +304,7 @@ class Pipeline:
         started = time.perf_counter()
         own_key = llm is not None  # 5.8: the workspace's own key, else the pipeline's (ours)
         llm = llm or self._llm
+        small = None if own_key else self._small_llm  # 9.3: only our own key routes
         # 5.8b: this run's calls and tokens. Its own meter, so runs at the same time never mix.
         meter = UsageMeter()
         state: AgentState = {"question": question}
@@ -274,15 +325,20 @@ class Pipeline:
                     table_names=sorted(catalog.schema.table_names),
                 )
                 context = AgentContext(
-                    llm=MeteredLLM(llm, meter),
+                    llm=MeteredLLM(llm, meter, trace=trace),  # 9.1: each call traced
+                    llm_small=MeteredLLM(small, meter, trace=trace) if small else None,
+                    find_cached=self._find_cached if self._answer_cache else None,
+                    find_examples=learned_examples,
                     settings=self._settings,
                     connect=self._connect,
-                    summarize_answer=summarize_answer,
+                    # 7.2: a breakdown's answer is its own sentence, not an LLM summary.
+                    summarize_answer=summarize_answer and change is None,
                     retriever=retriever,
                     pii_guard=guard,
                     row_scope=row_scope,
+                    change=change,
                 )
-                trace = TraceBuilder(total_tables=len(catalog.schema.table_names))
+                steps = TraceBuilder(total_tables=len(catalog.schema.table_names))
                 # Three views of the same run. "values": the whole state after each node; keeping
                 # the last one means that if a node fails, we still know the SQL it was given (for
                 # the audit). "tasks": a node's start and end. "custom": the validator's signal.
@@ -303,7 +359,7 @@ class Pipeline:
                         if mode == "values":
                             state = cast(AgentState, chunk)  # LangGraph types it loosely as dict
                         else:
-                            yield from trace.events(mode, chunk)
+                            yield from steps.events(mode, chunk)
                 reply = _reply_without_result(question, state)
             except GeneratorExit:
                 # Not an Exception, so the branch below wouldn't see it. The caller stopped the
@@ -315,10 +371,11 @@ class Pipeline:
                     started=started,
                     conversation_id=conversation_id,
                     provider=llm.name,
-                    usage=self._usage(llm, own_key, meter),
+                    usage=self._usage(llm, own_key, meter, state, small),
                 )
                 raise
             except Exception as exc:
+                failed_sql.attach(exc, _last_sql(state))  # QM-15: for the API's audit line
                 self._audit(
                     question,
                     state,
@@ -326,12 +383,12 @@ class Pipeline:
                     started=started,
                     conversation_id=conversation_id,
                     provider=llm.name,
-                    usage=self._usage(llm, own_key, meter),
+                    usage=self._usage(llm, own_key, meter, state, small),
                 )
                 raise
             finally:
                 self._keep_or_forget(thread_id, keep=conversation_id is not None)
-        usage = self._usage(llm, own_key, meter)
+        usage = self._usage(llm, own_key, meter, state, small)
         yield Finished(
             self._finish(
                 question,
@@ -385,6 +442,8 @@ class Pipeline:
                         query,
                         timeout_seconds=self._settings.query_timeout_seconds,
                         row_scope=row_scope,
+                        cost_limits=cost_limits(self._settings),  # 9.4, as for a question
+                        max_bytes=self._settings.max_result_bytes,  # QM-01, the same
                     )
                 )
         except Exception as exc:
@@ -487,7 +546,7 @@ class Pipeline:
             usage=usage,
         )
         selection = state.get("schema_selection")
-        return AskResult(
+        answer = AskResult(
             question=question,
             sql=require(state.get("sql"), "sql"),
             explanation=require(state.get("explanation"), "explanation"),
@@ -511,7 +570,66 @@ class Pipeline:
             example_questions=tuple(e.question for e in state.get("examples", [])),
             duration_ms=round((time.perf_counter() - started) * 1000),
             usage=usage,
+            cache=state.get("cache_hit"),
         )
+        self._keep_answer(state, answer)
+        return answer
+
+    # --- The answer cache (9.2) -------------------------------------------------------------
+
+    def _find_cached(self, question: str) -> CachedAnswer | None:
+        """An earlier answer's SQL for `question` on this database, or None. Never raises: a
+        cache or embedding failure is a miss, and the question is answered as usual."""
+        if self._answer_cache is None:
+            return None
+        try:
+            return self._answer_cache.lookup(
+                question, scope=self._cache_scope(), embedding=self._question_vector(question)
+            )
+        except Exception:
+            logger.warning("answer cache lookup skipped", exc_info=True)
+            return None
+
+    def _keep_answer(self, state: AgentState, answer: AskResult) -> None:
+        """Keep a good first answer for next time: one that ran first time (no repair, no
+        warning that asked for one), isn't low-confidence, and didn't come from the cache."""
+        if (
+            self._answer_cache is None
+            or not state.get("cache_eligible")
+            or answer.cache is not None
+            or answer.failed_attempts
+            or answer.confidence.level == "low"
+        ):
+            return
+        try:
+            self._answer_cache.store(
+                answer.question,
+                sql=answer.sql,
+                tables=answer.tables_used,
+                scope=self._cache_scope(),
+                embedding=self._question_vector(answer.question),
+                cost_usd=answer.usage.cost_usd if answer.usage else None,
+            )
+        except Exception:
+            logger.warning("answer not kept in the cache", exc_info=True)
+
+    def _question_vector(self, question: str) -> list[float] | None:
+        """The question's embedding where this pipeline has embeddings (the demo), else None:
+        own databases match the same wording only (no embedding on anyone's key, ADR 010)."""
+        return self._embeddings.embed_query(question) if self._embeddings is not None else None
+
+    def _cache_scope(self) -> CacheScope:
+        return CacheScope(connection_id=self._cache_connection, schema_tag=self._schema_tag())
+
+    def _schema_tag(self) -> str:
+        """A short fingerprint of the schema text the LLM writes SQL for (tables, columns,
+        definitions): when it changes, the cache starts afresh instead of reusing SQL written
+        for another schema."""
+        if self._schema_tag_value is None:
+            catalog, _ = self._schema_info()
+            digest = hashlib.sha256(catalog.full_text.encode("utf-8")).hexdigest()
+            self._schema_tag_value = digest[:16]
+        return self._schema_tag_value
 
     def _scoped(
         self, result: QueryResult, row_scope: RowScope, tables: Iterable[str]
@@ -527,9 +645,17 @@ class Pipeline:
             return result
         return result.model_copy(update={"row_scope": sorted(row_scope)})
 
-    def _usage(self, llm: LLMProvider, own_key: bool, meter: UsageMeter) -> LLMUsage:
+    def _usage(
+        self,
+        llm: LLMProvider,
+        own_key: bool,
+        meter: UsageMeter,
+        state: AgentState,
+        small: LLMProvider | None = None,
+    ) -> LLMUsage:
         """What the run cost so far: its model, whose key, its calls and tokens, and their list
-        price when the model is in the price list (else null, never a guess)."""
+        price when the model is in the price list (else null, never a guess). 9.3: with a small
+        model too, each model's tokens are priced at its own rate; `model` stays the strong one."""
         return LLMUsage(
             provider=llm.name,
             model=llm.model,
@@ -537,10 +663,25 @@ class Pipeline:
             llm_calls=meter.calls,
             input_tokens=meter.input_tokens,
             output_tokens=meter.output_tokens,
-            cost_usd=cost_usd(
-                self._prices, llm.name, llm.model, meter.input_tokens, meter.output_tokens
-            ),
+            cost_usd=self._cost(llm, meter),
+            route=state.get("route"),
+            small_model=small.model if small is not None else None,
         )
+
+    def _cost(self, llm: LLMProvider, meter: UsageMeter) -> float | None:
+        """Each model's tokens at its list price, added up; None if any model isn't priced."""
+        models = meter.by_model()
+        if not models:  # no call named its model (none made yet): the strong model's rate
+            return cost_usd(
+                self._prices, llm.name, llm.model, meter.input_tokens, meter.output_tokens
+            )
+        costs = [
+            cost_usd(self._prices, provider, model, part.input_tokens, part.output_tokens)
+            for (provider, model), part in models.items()
+        ]
+        if any(cost is None for cost in costs):
+            return None
+        return round(sum(cost for cost in costs if cost is not None), 6)
 
     def _schema_info(self) -> tuple[SchemaCatalog, SchemaRetriever | None]:
         """The schema with its prompt texts, and the retriever if retrieval is on. Read once
@@ -588,6 +729,23 @@ class Pipeline:
         """Every table of this database the read-only login can read (reads the schema once)."""
         catalog, _ = self._schema_info()
         return sorted(catalog.schema.table_names)
+
+    def plan_board(
+        self,
+        request: str,
+        *,
+        llm: LLMProvider | None = None,
+        allowed_tables: frozenset[str] | None = None,
+    ) -> BoardPlan:
+        """A dashboard's title and questions for one sentence (7.3), on this database's tables
+        that the user may use (5.2). One LLM call: the workspace's own key (`llm`), else ours.
+
+        Raises:
+            NoPermittedTablesError: no table of this database is allowed.
+            LLMProviderError / LLMOutputError: the LLM could not plan it.
+        """
+        catalog, _, _ = self._view(allowed_tables)
+        return plan_board(llm or self._llm, request, catalog.schema)
 
     def _view(
         self, allowed: frozenset[str] | None, mask_pii: bool = False, *, scoped: bool = False
@@ -765,6 +923,10 @@ class Pipeline:
                 "sql": _last_sql(state),  # validated, if it got that far
                 "outcome": outcome,
                 "row_count": result.row_count if result else None,
+                # 9.4: the planner's estimate for the query whose rows we have (None: unchecked).
+                "query_cost": (
+                    result.query_cost.total_cost if result and result.query_cost else None
+                ),
                 # Queries tried, and why each failed (or suspicious) one was retried.
                 "sql_attempts": _queries_run(state),
                 "attempt_errors": [f"{a.error_kind}: {a.detail}" for a in failed],
@@ -779,6 +941,9 @@ class Pipeline:
                 "examples": list(shown.examples) if shown else [],  # few-shot ids (3.5)
                 "search_question": state.get("search_question"),  # the rewritten follow-up (3.6)
                 "confidence": confidence,
+                # 9.2: how alike the reused question was (1 = the same), and what it saved.
+                "cache_hit": hit.similarity if (hit := state.get("cache_hit")) else None,
+                "cost_saved_usd": hit.saved_usd if hit else None,
                 "provider": provider or self._llm.name,
                 # 5.8b: the model, whose key, and what the run cost (also when it failed).
                 "model": usage.model if usage else None,
@@ -835,6 +1000,10 @@ def _error_from(attempt: SqlAttempt) -> Exception:
     """The exception for a failed attempt, so the API maps it exactly as before (422/502/504)."""
     if attempt.error_kind == "unsafe":
         return UnsafeSqlError(attempt.message)
+    if attempt.error_kind == "too_heavy":
+        return QueryTooHeavyError(attempt.message, detail=attempt.detail)
+    if attempt.error_kind == "too_large":
+        return ResultTooLargeError(attempt.message, detail=attempt.detail)
     if attempt.error_kind == "db_error":
         return QueryExecutionError(attempt.message, detail=attempt.detail)
     if attempt.error_kind == "timeout":

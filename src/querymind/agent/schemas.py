@@ -4,7 +4,9 @@ The `Field(description=...)` texts are sent to the LLM as part of the JSON schem
 work like extra instructions for each field.
 """
 
+from datetime import datetime
 from typing import Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -95,6 +97,12 @@ class AnswerSummary(BaseModel):
     # False = the LLM's answer was replaced (it used numbers not in the result, or the LLM
     # failed), and `text` is a templated sentence built from the data.
     from_llm: bool
+    # Set only when grounding replaced the LLM's answer: its own sentence and the numbers in
+    # it that matched nothing. Kept off every output (`exclude`: never sent, saved or logged,
+    # as the sentence is written from the rows, audit QM-16); the answer-quality eval
+    # (evals/quality.py) judges this sentence rather than the template.
+    rejected_text: str | None = Field(default=None, exclude=True, repr=False)
+    ungrounded: tuple[str, ...] = Field(default=(), exclude=True, repr=False)
 
 
 class SanityWarning(BaseModel):
@@ -102,7 +110,16 @@ class SanityWarning(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    code: Literal["empty", "duplicate_rows", "negative_total", "absurd_magnitude"]
+    # change_shape (7.2): a "Why did it change?" result without the breakdown's 4 columns.
+    # heavy_query (9.4): the planner expected a lot of work; the answer may be slow, not wrong.
+    code: Literal[
+        "empty",
+        "duplicate_rows",
+        "negative_total",
+        "absurd_magnitude",
+        "change_shape",
+        "heavy_query",
+    ]
     message: str  # for people: shown under the answer
     detail: str  # for the LLM: what to check when it repairs the query
 
@@ -114,7 +131,9 @@ class SqlAttempt(BaseModel):
 
     sql: str  # the validated SQL if it passed the validator, else the LLM's draft
     # "suspicious" = it ran, but the result looked wrong (an empty result, duplicate rows).
-    error_kind: Literal["unsafe", "db_error", "timeout", "suspicious"]
+    # "too_heavy" (9.4) = refused before running: the planner's estimate was far too high.
+    # "too_large" (audit QM-01) = it ran, but its rows added up to more than MAX_RESULT_BYTES.
+    error_kind: Literal["unsafe", "db_error", "timeout", "suspicious", "too_heavy", "too_large"]
     message: str  # for people: what the API would show
     detail: str  # for the LLM: the validator's reason, or Postgres's own short message
 
@@ -170,6 +189,25 @@ class LLMUsage(BaseModel):
     cost_usd: float | None = Field(
         description="At list price, in US dollars; null = a model QueryMind has no price for"
     )
+    route: Literal["easy", "hard"] | None = Field(
+        default=None,
+        description="9.3: how the demo key routed the question. easy: the small model wrote the "
+        "SQL; hard: the strong one (`model`). Null: no routing (own key, or routing off)",
+    )
+    small_model: str | None = Field(
+        default=None,
+        description="9.3: the small model's id when routing is on (it also writes the summary)",
+    )
+
+
+class CacheHit(BaseModel):
+    """9.2: this answer's SQL came from the answer cache (cache/answer_cache.py), not the LLM."""
+
+    model_config = ConfigDict(frozen=True)
+
+    entry_id: str  # the cache entry, so a wrong answer can drop it (9.5)
+    similarity: float  # 1.0 = the same question; less = a close paraphrase
+    saved_usd: float | None  # what answering it the first time cost: what this hit saved
 
 
 class AskResult(BaseModel):
@@ -197,6 +235,7 @@ class AskResult(BaseModel):
     example_questions: tuple[str, ...] = ()  # the solved examples shown to the LLM
     duration_ms: int | None = None
     usage: LLMUsage | None = None  # 5.8b: model, tokens, cost
+    cache: CacheHit | None = None  # 9.2: the SQL was reused from an earlier question
 
 
 class ClarificationRequest(BaseModel):
@@ -262,3 +301,21 @@ class FewShotExample(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9_]+$")
     question: str = Field(min_length=1)
     sql: str = Field(min_length=1)
+
+
+class LearnedExample(BaseModel):
+    """9.5: an approved question with its SQL (store/feedback.py), shown to the LLM as a solved
+    example of its workspace and database."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    connection_id: UUID | None
+    question: str
+    sql: str
+    tables: list[str]
+    created_at: datetime
+
+    def as_few_shot(self) -> FewShotExample:
+        """The shape the prompts use (agent/prompts/sql_generation.py)."""
+        return FewShotExample(id=f"learned_{self.id.hex}", question=self.question, sql=self.sql)

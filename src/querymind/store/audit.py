@@ -53,13 +53,21 @@ Action = Literal[
     "role_changed",
     "member_removed",
     "workspace_switched",
+    "watch_saved",  # 8.1
+    "watch_deleted",
+    "watch_ran",  # one line per scheduled run (CLAUDE.md §8.7)
+    "email_checked",  # 8.3
+    "feedback_given",  # 9.5
+    "example_approved",
+    "feedback_dismissed",
+    "example_removed",
 ]
 
 _COLUMNS = """
     id, at, action, outcome, user_id, workspace_id, email, conversation_id, connection_id, question,
     sql, tables,
     row_count, duration_ms, sql_attempts, detail, llm, own_key, input_tokens, output_tokens,
-    cost_usd
+    cost_usd, trace_id
 """
 
 
@@ -89,6 +97,7 @@ class AuditEntry(BaseModel):
     input_tokens: int | None = None
     output_tokens: int | None = None
     cost_usd: float | None = None
+    trace_id: str | None = None  # 9.1: the question's Langfuse trace, when tracing is on
 
 
 class AuditRecord(AuditEntry):
@@ -127,11 +136,12 @@ class AuditStore:
                 INSERT INTO querymind_app.audit_log
                     (action, outcome, user_id, workspace_id, email, conversation_id,
                      connection_id, question, sql, tables, row_count, duration_ms, sql_attempts,
-                     detail, llm, own_key, input_tokens, output_tokens, cost_usd)
+                     detail, llm, own_key, input_tokens, output_tokens, cost_usd, trace_id)
                 VALUES (%(action)s, %(outcome)s, %(user_id)s, %(workspace_id)s, %(email)s,
                         %(conversation_id)s, %(connection_id)s, %(question)s, %(sql)s, %(tables)s,
                         %(row_count)s, %(duration_ms)s, %(sql_attempts)s, %(detail)s,
-                        %(llm)s, %(own_key)s, %(input_tokens)s, %(output_tokens)s, %(cost_usd)s)
+                        %(llm)s, %(own_key)s, %(input_tokens)s, %(output_tokens)s, %(cost_usd)s,
+                        %(trace_id)s)
                 """,
                 {**entry.model_dump(), "tables": list(entry.tables)},
             )

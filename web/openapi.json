@@ -283,6 +283,39 @@
             "title": "Attempts",
             "type": "array"
           },
+          "cache": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CacheInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "9.2: set when the SQL came from the answer cache: it was checked and run again now, as you, and the answer is the template's. Null: written for this question"
+          },
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChangeBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "\"Why did it change?\" (7.2, POST /ask/change/stream): the breakdown, its sentence is `answer`. Null on every other answer"
+          },
+          "chart": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The chart that fits these rows, as column positions (7.1); kind 'none' says why there is none. Null on answers saved before 7.1"
+          },
           "columns": {
             "items": {
               "type": "string"
@@ -451,10 +484,34 @@
             "title": "Tables Used",
             "type": "array"
           },
+          "trace_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off",
+            "title": "Trace Url"
+          },
           "truncated": {
             "description": "True if more rows existed than the row limit",
             "title": "Truncated",
             "type": "boolean"
+          },
+          "turn": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This answer's turn number in its conversation, from 1: what a re-run or a watch (POST /watches) names. Null when history is off (the turn wasn't saved)",
+            "title": "Turn"
           },
           "usage": {
             "anyOf": [
@@ -506,7 +563,9 @@
               "unsafe",
               "db_error",
               "timeout",
-              "suspicious"
+              "suspicious",
+              "too_heavy",
+              "too_large"
             ],
             "title": "Kind",
             "type": "string"
@@ -555,7 +614,15 @@
               "member_added",
               "role_changed",
               "member_removed",
-              "workspace_switched"
+              "workspace_switched",
+              "watch_saved",
+              "watch_deleted",
+              "watch_ran",
+              "email_checked",
+              "feedback_given",
+              "example_approved",
+              "feedback_dismissed",
+              "example_removed"
             ],
             "title": "Action",
             "type": "string"
@@ -806,6 +873,61 @@
         "title": "BirdInfo",
         "type": "object"
       },
+      "BoardPlanResponse": {
+        "properties": {
+          "questions": {
+            "description": "Ask each one (POST /ask/stream) for one chart; at most 6",
+            "items": {
+              "type": "string"
+            },
+            "title": "Questions",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "questions"
+        ],
+        "title": "BoardPlanResponse",
+        "type": "object"
+      },
+      "BoardRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of the workspace's own databases; leave out for the demo",
+            "title": "Connection Id"
+          },
+          "request": {
+            "description": "The dashboard you want, in one sentence",
+            "examples": [
+              "Build me a sales overview"
+            ],
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Request",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "title": "BoardRequest",
+        "type": "object"
+      },
       "BusinessMeaning": {
         "properties": {
           "database": {
@@ -846,6 +968,34 @@
           "joins"
         ],
         "title": "BusinessMeaning",
+        "type": "object"
+      },
+      "CacheInfo": {
+        "description": "9.2: this answer's SQL was reused from an earlier question (no LLM call).",
+        "properties": {
+          "saved_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What answering it the first time cost: what this answer saved (list price)",
+            "title": "Saved Usd"
+          },
+          "similarity": {
+            "description": "1 = the same question; less = a close paraphrase",
+            "title": "Similarity",
+            "type": "number"
+          }
+        },
+        "required": [
+          "similarity",
+          "saved_usd"
+        ],
+        "title": "CacheInfo",
         "type": "object"
       },
       "Catalog": {
@@ -973,6 +1123,240 @@
         "title": "CatalogTable",
         "type": "object"
       },
+      "ChangeAskRequest": {
+        "additionalProperties": false,
+        "description": "\"Why did it change?\" (7.2): a follow-up on an earlier answer, with what to explain.",
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/ChangeRequest"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Ask one of the workspace's own databases (GET /connections). Leave it out for the demo database. A follow-up stays on its conversation's database.",
+            "title": "Connection Id"
+          },
+          "conversation_id": {
+            "description": "The conversation of the earlier answer: its SQL defines the measure",
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "question": {
+            "description": "A question about the data, in plain language",
+            "examples": [
+              "Which 5 products are the most expensive?"
+            ],
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "conversation_id",
+          "change"
+        ],
+        "title": "ChangeAskRequest",
+        "type": "object"
+      },
+      "ChangeBreakdown": {
+        "description": "The whole explanation: totals, each dimension's movers, and one sentence.",
+        "properties": {
+          "after_label": {
+            "title": "After Label",
+            "type": "string"
+          },
+          "before_label": {
+            "title": "Before Label",
+            "type": "string"
+          },
+          "dimensions": {
+            "description": "The one that explains it best first",
+            "items": {
+              "$ref": "#/components/schemas/DimensionBreakdown"
+            },
+            "title": "Dimensions",
+            "type": "array"
+          },
+          "measure": {
+            "title": "Measure",
+            "type": "string"
+          },
+          "percent_change": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null when the earlier total was 0",
+            "title": "Percent Change"
+          },
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          },
+          "total_after": {
+            "title": "Total After",
+            "type": "number"
+          },
+          "total_before": {
+            "title": "Total Before",
+            "type": "number"
+          },
+          "total_change": {
+            "title": "Total Change",
+            "type": "number"
+          }
+        },
+        "required": [
+          "measure",
+          "before_label",
+          "after_label",
+          "total_before",
+          "total_after",
+          "total_change",
+          "percent_change",
+          "dimensions",
+          "sentence"
+        ],
+        "title": "ChangeBreakdown",
+        "type": "object"
+      },
+      "ChangeRequest": {
+        "additionalProperties": false,
+        "description": "What to explain: a measure between two values of a time column of an earlier answer.",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "description": "The later period, as the time column held it",
+            "title": "After"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "description": "The earlier period, as the time column held it",
+            "title": "Before"
+          },
+          "measure": {
+            "description": "The number column, e.g. sales",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Measure",
+            "type": "string"
+          },
+          "period_column": {
+            "description": "The time column, e.g. order_month",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Period Column",
+            "type": "string"
+          }
+        },
+        "required": [
+          "measure",
+          "period_column",
+          "before",
+          "after"
+        ],
+        "title": "ChangeRequest",
+        "type": "object"
+      },
+      "ChartSpec": {
+        "description": "The chart for a result, as column positions; `kind=\"none\"` + `reason` when none fits.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "line",
+              "bar",
+              "stacked_bar",
+              "none"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no chart (kind none)",
+            "title": "Reason"
+          },
+          "series": {
+            "default": [],
+            "description": "The number columns drawn (lines or bars)",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Series",
+            "type": "array"
+          },
+          "stack": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stacked bar only: the column whose values split each bar",
+            "title": "Stack"
+          },
+          "x": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The column along the axis (time or labels)",
+            "title": "X"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "ChartSpec",
+        "type": "object"
+      },
       "CheckedEvent": {
         "description": "The result was checked: these are the warning signs (none = it looks fine).",
         "properties": {
@@ -1035,6 +1419,18 @@
             "title": "Question",
             "type": "string"
           },
+          "trace_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off",
+            "title": "Trace Url"
+          },
           "usage": {
             "anyOf": [
               {
@@ -1093,7 +1489,7 @@
         "type": "object"
       },
       "ConnectionInfo": {
-        "description": "A saved database, as the API shows it. There is no field for the password.",
+        "description": "A saved database, as the API shows it. There is no field for the password.\n\nWhere it is (host, port, database) and which login reads it are for admins only (audit QM-08):\nthe other roles pick a database by name, and an address plus a login name is half of what an\nattacker needs to try that database directly.",
         "properties": {
           "checked_at": {
             "description": "When it was last found reachable and read-only",
@@ -1107,12 +1503,28 @@
             "type": "string"
           },
           "dbname": {
-            "title": "Dbname",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Admins only: null for the other roles",
+            "title": "Dbname"
           },
           "host": {
-            "title": "Host",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Admins only: null for the other roles",
+            "title": "Host"
           },
           "id": {
             "format": "uuid",
@@ -1124,8 +1536,16 @@
             "type": "string"
           },
           "port": {
-            "title": "Port",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Admins only: null for the other roles",
+            "title": "Port"
           },
           "sslmode": {
             "enum": [
@@ -1138,22 +1558,69 @@
             "type": "string"
           },
           "user": {
-            "title": "User",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Admins only: null for the other roles",
+            "title": "User"
           }
         },
         "required": [
           "id",
           "name",
-          "host",
-          "port",
-          "dbname",
-          "user",
           "sslmode",
           "checked_at",
           "created_at"
         ],
         "title": "ConnectionInfo",
+        "type": "object"
+      },
+      "Contributor": {
+        "description": "One value of a dimension, and how much of the change it explains.",
+        "properties": {
+          "after": {
+            "title": "After",
+            "type": "number"
+          },
+          "before": {
+            "title": "Before",
+            "type": "number"
+          },
+          "change": {
+            "description": "after - before",
+            "title": "Change",
+            "type": "number"
+          },
+          "share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "change / the total change, e.g. 0.72; null when the total didn't change",
+            "title": "Share"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "before",
+          "after",
+          "change",
+          "share"
+        ],
+        "title": "Contributor",
         "type": "object"
       },
       "ConversationDetail": {
@@ -1412,6 +1879,92 @@
         "title": "DictionaryTable",
         "type": "object"
       },
+      "DimensionBreakdown": {
+        "properties": {
+          "contributors": {
+            "description": "The biggest movers first",
+            "items": {
+              "$ref": "#/components/schemas/Contributor"
+            },
+            "title": "Contributors",
+            "type": "array"
+          },
+          "dimension": {
+            "title": "Dimension",
+            "type": "string"
+          },
+          "top_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The biggest mover's share: how concentrated",
+            "title": "Top Share"
+          }
+        },
+        "required": [
+          "dimension",
+          "top_share",
+          "contributors"
+        ],
+        "title": "DimensionBreakdown",
+        "type": "object"
+      },
+      "EmailCheckConfirm": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "description": "From the link's #token=",
+            "maxLength": 200,
+            "minLength": 20,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "EmailCheckConfirm",
+        "type": "object"
+      },
+      "EmailCheckStatus": {
+        "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When you checked it; null = not yet",
+            "title": "Checked At"
+          },
+          "email": {
+            "description": "Your address: where alerts would go",
+            "title": "Email",
+            "type": "string"
+          },
+          "email_on": {
+            "description": "Whether this server sends email at all (SMTP set up)",
+            "title": "Email On",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "email_on",
+          "email",
+          "checked_at"
+        ],
+        "title": "EmailCheckStatus",
+        "type": "object"
+      },
       "ErrorEvent": {
         "description": "The last event of a failed run: exactly what `POST /ask` sends with its error status.",
         "properties": {
@@ -1449,6 +2002,8 @@
                   "questions_minute",
                   "questions_day",
                   "questions_everyone",
+                  "questions_at_once",
+                  "questions_busy",
                   "reruns",
                   "logins",
                   "signups",
@@ -1882,6 +2437,22 @@
         "title": "EventWarning",
         "type": "object"
       },
+      "ExampleList": {
+        "properties": {
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/LearnedExample"
+            },
+            "title": "Examples",
+            "type": "array"
+          }
+        },
+        "required": [
+          "examples"
+        ],
+        "title": "ExampleList",
+        "type": "object"
+      },
       "ExamplesEvent": {
         "description": "The questions of the solved examples shown to the LLM.",
         "properties": {
@@ -1913,7 +2484,9 @@
               "unsafe",
               "db_error",
               "timeout",
-              "suspicious"
+              "suspicious",
+              "too_heavy",
+              "too_large"
             ],
             "title": "Kind",
             "type": "string"
@@ -1933,6 +2506,142 @@
           "message"
         ],
         "title": "FailedAttempt",
+        "type": "object"
+      },
+      "Feedback": {
+        "description": "One rating, with the turn it is about (what a reviewer needs to judge it).",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "conversation_id": {
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "rating": {
+            "title": "Rating",
+            "type": "integer"
+          },
+          "sql": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sql"
+          },
+          "status": {
+            "enum": [
+              "new",
+              "approved",
+              "dismissed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "conversation_id",
+          "n",
+          "rating",
+          "comment",
+          "status",
+          "connection_id",
+          "question",
+          "sql",
+          "created_at"
+        ],
+        "title": "Feedback",
+        "type": "object"
+      },
+      "FeedbackBody": {
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was wrong (optional)",
+            "title": "Comment"
+          },
+          "rating": {
+            "description": "1 = a good answer (👍), -1 = a wrong one (👎)",
+            "enum": [
+              1,
+              -1
+            ],
+            "title": "Rating",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rating"
+        ],
+        "title": "FeedbackBody",
+        "type": "object"
+      },
+      "FeedbackPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Feedback"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "FeedbackPage",
         "type": "object"
       },
       "FinalEvent": {
@@ -2059,6 +2768,95 @@
           "version"
         ],
         "title": "HealthResponse",
+        "type": "object"
+      },
+      "InboxItem": {
+        "description": "One alert, report or notice in the owner's inbox.",
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "anomaly",
+              "report",
+              "paused"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "numbers": {
+            "additionalProperties": true,
+            "title": "Numbers",
+            "type": "object"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read At"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "watch_id": {
+            "format": "uuid",
+            "title": "Watch Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "watch_id",
+          "kind",
+          "title",
+          "body",
+          "numbers",
+          "created_at",
+          "read_at"
+        ],
+        "title": "InboxItem",
+        "type": "object"
+      },
+      "InboxList": {
+        "properties": {
+          "items": {
+            "description": "The newest items first (at most 100)",
+            "items": {
+              "$ref": "#/components/schemas/InboxItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "unread": {
+            "description": "How many of all items are unread",
+            "title": "Unread",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "unread"
+        ],
+        "title": "InboxList",
         "type": "object"
       },
       "JoinMeaning": {
@@ -2195,6 +2993,34 @@
             "description": "The LLM provider, e.g. groq",
             "title": "Provider",
             "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "enum": [
+                  "easy",
+                  "hard"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "9.3: how the demo key routed the question. easy: the small model wrote the SQL; hard: the strong one (`model`). Null: no routing (own key, or routing off)",
+            "title": "Route"
+          },
+          "small_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "9.3: the small model's id when routing is on (it also writes the summary)",
+            "title": "Small Model"
           }
         },
         "required": [
@@ -2207,6 +3033,58 @@
           "cost_usd"
         ],
         "title": "LLMUsage",
+        "type": "object"
+      },
+      "LearnedExample": {
+        "description": "9.5: an approved question with its SQL (store/feedback.py), shown to the LLM as a solved\nexample of its workspace and database.",
+        "properties": {
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "sql": {
+            "title": "Sql",
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tables",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "connection_id",
+          "question",
+          "sql",
+          "tables",
+          "created_at"
+        ],
+        "title": "LearnedExample",
         "type": "object"
       },
       "LoginRequest": {
@@ -2303,6 +3181,11 @@
             "title": "Email",
             "type": "string"
           },
+          "email_checked": {
+            "description": "Whether its owner verified the address (a link sent to it was opened)",
+            "title": "Email Checked",
+            "type": "boolean"
+          },
           "role": {
             "enum": [
               "admin",
@@ -2338,7 +3221,8 @@
           "email",
           "role",
           "row_scope",
-          "added_at"
+          "added_at",
+          "email_checked"
         ],
         "title": "MemberInfo",
         "type": "object"
@@ -2660,6 +3544,52 @@
           "reports"
         ],
         "title": "ModelStudy",
+        "type": "object"
+      },
+      "MyRating": {
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "rating": {
+            "title": "Rating",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "n",
+          "rating",
+          "comment"
+        ],
+        "title": "MyRating",
+        "type": "object"
+      },
+      "MyRatings": {
+        "properties": {
+          "ratings": {
+            "items": {
+              "$ref": "#/components/schemas/MyRating"
+            },
+            "title": "Ratings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ratings"
+        ],
+        "title": "MyRatings",
         "type": "object"
       },
       "OnboardingInfo": {
@@ -2994,6 +3924,18 @@
             "title": "Question",
             "type": "string"
           },
+          "trace_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This question's trace in Langfuse (9.1): only its project's members can open it. Null when tracing is off",
+            "title": "Trace Url"
+          },
           "usage": {
             "anyOf": [
               {
@@ -3017,6 +3959,17 @@
       "RerunResponse": {
         "description": "Fresh rows from a saved answer's SQL. They may no longer match the saved answer's words.",
         "properties": {
+          "chart": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The chart that fits the fresh rows (7.1), as in AskResponse"
+          },
           "columns": {
             "items": {
               "type": "string"
@@ -3535,6 +4488,49 @@
           "trace"
         ],
         "title": "SavedTurnResponse",
+        "type": "object"
+      },
+      "Schedule": {
+        "additionalProperties": false,
+        "description": "How often a watch runs. `hour` and `weekday` are in the owner's time zone.",
+        "properties": {
+          "every": {
+            "enum": [
+              "hour",
+              "day",
+              "week"
+            ],
+            "title": "Every",
+            "type": "string"
+          },
+          "hour": {
+            "default": 9,
+            "description": "Daily and weekly: the hour (0-23)",
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Hour",
+            "type": "integer"
+          },
+          "timezone": {
+            "default": "UTC",
+            "description": "An IANA name: Europe/Berlin",
+            "maxLength": 64,
+            "title": "Timezone",
+            "type": "string"
+          },
+          "weekday": {
+            "default": 0,
+            "description": "Weekly: Monday 0 ... Sunday 6",
+            "maximum": 6.0,
+            "minimum": 0.0,
+            "title": "Weekday",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "every"
+        ],
+        "title": "Schedule",
         "type": "object"
       },
       "SchemaEvent": {
@@ -4100,6 +5096,214 @@
         "title": "ValidationError",
         "type": "object"
       },
+      "Watch": {
+        "description": "A saved watch, with how its last run went.",
+        "properties": {
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "boolean"
+          },
+          "failures": {
+            "title": "Failures",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "alert",
+              "report"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run At"
+          },
+          "last_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Status"
+          },
+          "last_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Value"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "next_run_at": {
+            "format": "date-time",
+            "title": "Next Run At",
+            "type": "string"
+          },
+          "paused_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused Reason"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/Schedule"
+          },
+          "sql": {
+            "title": "Sql",
+            "type": "string"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "workspace_id",
+          "connection_id",
+          "kind",
+          "name",
+          "question",
+          "sql",
+          "schedule",
+          "email",
+          "next_run_at",
+          "last_run_at",
+          "last_status",
+          "last_value",
+          "failures",
+          "paused_reason",
+          "created_at"
+        ],
+        "title": "Watch",
+        "type": "object"
+      },
+      "WatchCreate": {
+        "additionalProperties": false,
+        "description": "Make a watch from a saved answer. Only which answer: its question, SQL and database are\nread on the server from the saved turn, never sent by the client.",
+        "properties": {
+          "conversation_id": {
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "email": {
+            "default": false,
+            "description": "Also email me (once my address is checked)",
+            "title": "Email",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "alert: tell me when the newest value is unusual (a line chart only); report: send me the numbers on a schedule",
+            "enum": [
+              "alert",
+              "report"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "n": {
+            "description": "The answer's turn number (`turn` on the reply)",
+            "minimum": 1.0,
+            "title": "N",
+            "type": "integer"
+          },
+          "name": {
+            "examples": [
+              "Monthly sales"
+            ],
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/Schedule"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "n",
+          "kind",
+          "name",
+          "schedule"
+        ],
+        "title": "WatchCreate",
+        "type": "object"
+      },
+      "WatchList": {
+        "properties": {
+          "watches": {
+            "items": {
+              "$ref": "#/components/schemas/Watch"
+            },
+            "title": "Watches",
+            "type": "array"
+          }
+        },
+        "required": [
+          "watches"
+        ],
+        "title": "WatchList",
+        "type": "object"
+      },
       "WorkspaceChoice": {
         "description": "One of your workspaces, for the switcher.",
         "properties": {
@@ -4221,7 +5425,15 @@
                     "member_added",
                     "role_changed",
                     "member_removed",
-                    "workspace_switched"
+                    "workspace_switched",
+                    "watch_saved",
+                    "watch_deleted",
+                    "watch_ran",
+                    "email_checked",
+                    "feedback_given",
+                    "example_approved",
+                    "feedback_dismissed",
+                    "example_removed"
                   ],
                   "type": "string"
                 },
@@ -4380,6 +5592,513 @@
         ]
       }
     },
+    "/admin/examples": {
+      "get": {
+        "description": "This workspace's learned examples, newest first.",
+        "operationId": "learned_examples_admin_examples_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExampleList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not an admin (the review routes)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such turn, rating or example (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A 👎 can't become an example"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Feedback isn't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Learned Examples",
+        "tags": [
+          "feedback"
+        ]
+      }
+    },
+    "/admin/examples/{example_id}": {
+      "delete": {
+        "description": "Stop using a learned example. Already gone is fine.",
+        "operationId": "remove_example_admin_examples__example_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "example_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Example Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not an admin (the review routes)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such turn, rating or example (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A 👎 can't become an example"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Feedback isn't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Remove Example",
+        "tags": [
+          "feedback"
+        ]
+      }
+    },
+    "/admin/feedback": {
+      "get": {
+        "description": "This workspace's ratings, newest first: all, or only 👍/👎, or only one status.",
+        "operationId": "review_queue_admin_feedback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "rating",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "good",
+                    "wrong"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rating"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "new",
+                    "approved",
+                    "dismissed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not an admin (the review routes)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such turn, rating or example (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A 👎 can't become an example"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Feedback isn't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Review Queue",
+        "tags": [
+          "feedback"
+        ]
+      }
+    },
+    "/admin/feedback/{feedback_id}/approve": {
+      "post": {
+        "description": "Make a 👍 answer a learned example: its question and SQL, shown to the LLM next time a\nclose question is asked on the same database in this workspace.",
+        "operationId": "approve_admin_feedback__feedback_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "feedback_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Feedback Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LearnedExample"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not an admin (the review routes)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such turn, rating or example (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A 👎 can't become an example"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Feedback isn't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Approve",
+        "tags": [
+          "feedback"
+        ]
+      }
+    },
+    "/admin/feedback/{feedback_id}/dismiss": {
+      "post": {
+        "description": "Mark a rating reviewed, with nothing to keep.",
+        "operationId": "dismiss_admin_feedback__feedback_id__dismiss_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "feedback_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Feedback Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Feedback"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not an admin (the review routes)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such turn, rating or example (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A 👎 can't become an example"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Feedback isn't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Dismiss",
+        "tags": [
+          "feedback"
+        ]
+      }
+    },
     "/admin/members": {
       "get": {
         "description": "Every member of your workspace, with their role and rows. Admins only.",
@@ -4437,7 +6156,7 @@
         ]
       },
       "post": {
-        "description": "Add someone who has signed up to your workspace, with a role. Admins only; audited.",
+        "description": "Add someone who has signed up to your workspace, with a role. When this server sends\nemail, their address must be verified. Admins only; audited.",
         "operationId": "add_member_admin_members_post",
         "requestBody": {
           "content": {
@@ -4498,7 +6217,7 @@
                 }
               }
             },
-            "description": "Already a member"
+            "description": "Already a member, or (when this server sends email) not verified"
           },
           "422": {
             "content": {
@@ -5053,6 +6772,142 @@
         ]
       }
     },
+    "/ask/change/stream": {
+      "post": {
+        "description": "\"Why did it change?\" (7.2): a follow-up that splits an earlier answer's change between two\nperiods by 2-3 dimensions, streamed like `POST /ask/stream`.\n\nSend the earlier answer's `conversation_id`, its measure and time column, and the two\nperiods. The `final` reply's `change` holds the breakdown (each dimension's biggest movers,\nthe best one first) and `answer` is its sentence. The SQL is validated and limited like any\nquestion's. If the agent's rows can't be broken down, the reply is a plain answer with a\nwarning and `change` null.",
+        "operationId": "ask_change_stream_ask_change_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeAskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "properties": {
+                    "data": {
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "discriminator": {
+                          "mapping": {
+                            "attempt_failed": "#/components/schemas/AttemptFailedEvent",
+                            "checked": "#/components/schemas/CheckedEvent",
+                            "error": "#/components/schemas/ErrorEvent",
+                            "examples": "#/components/schemas/ExamplesEvent",
+                            "final": "#/components/schemas/FinalEvent",
+                            "rewrite": "#/components/schemas/RewriteEvent",
+                            "schema": "#/components/schemas/SchemaEvent",
+                            "sql": "#/components/schemas/SqlEvent",
+                            "step": "#/components/schemas/StepEvent",
+                            "validated": "#/components/schemas/ValidatedEvent"
+                          },
+                          "propertyName": "type"
+                        },
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/StepEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/SchemaEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/RewriteEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/ExamplesEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/SqlEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/ValidatedEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/AttemptFailedEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/CheckedEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/FinalEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/ErrorEvent"
+                          }
+                        ],
+                        "title": "Streamitem Ask Change Stream Ask Change Stream Post"
+                      },
+                      "type": "string"
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "422": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid question or periods"
+          },
+          "429": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many questions: wait Retry-After seconds"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Ask Change Stream",
+        "tags": [
+          "questions"
+        ]
+      }
+    },
     "/ask/stream": {
       "post": {
         "description": "The same as `POST /ask`, reporting each step as it happens (Server-Sent Events).\n\nEach event is one JSON object with a `type`. The last is `final` (the `POST /ask` reply) or\n`error` (its error body): the status is already sent, so a failed run still answers 200.\n\nClosing the connection stops the run after the step working now, and nothing is saved (the\naudit log says `cancelled`).",
@@ -5186,6 +7041,268 @@
         "summary": "Ask Stream",
         "tags": [
           "questions"
+        ]
+      }
+    },
+    "/auth/email-check": {
+      "get": {
+        "description": "Whether email is on here, and whether your address is checked.",
+        "operationId": "email_status_auth_email_check_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailCheckStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Email isn't set up on this server"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A link that doesn't work"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many links asked for this hour"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The email couldn't be sent"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The email check isn't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Email Status",
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "description": "Email a link to your address; opening it (logged in) checks the address. At most 3 an\nhour; each works once, for a day.",
+        "operationId": "send_link_auth_email_check_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Email isn't set up on this server"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A link that doesn't work"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many links asked for this hour"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The email couldn't be sent"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The email check isn't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Send Link",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/email-check/confirm": {
+      "post": {
+        "description": "The link was opened: your address is checked.",
+        "operationId": "confirm_auth_email_check_confirm_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailCheckConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailCheckStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Email isn't set up on this server"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A link that doesn't work"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many links asked for this hour"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The email couldn't be sent"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The email check isn't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Confirm",
+        "tags": [
+          "auth"
         ]
       }
     },
@@ -5565,6 +7682,103 @@
         ]
       }
     },
+    "/boards/plan": {
+      "post": {
+        "description": "Plan a dashboard: its title and the questions to ask, one chart each.",
+        "operationId": "plan_board_boards_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BoardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardPlanResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No table of this database is yours to use"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Your own database needs your own LLM key"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An empty or too long request"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many questions: wait Retry-After"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The LLM failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Plan Board",
+        "tags": [
+          "questions"
+        ]
+      }
+    },
     "/catalog": {
       "get": {
         "description": "Every table you may use, with its columns, keys, business and approximate row count (not\nfor a table whose rows depend on who asks, if you see only some of them, 5.3).",
@@ -5755,7 +7969,7 @@
     },
     "/connections": {
       "get": {
-        "description": "The workspace's own databases, by name. Passwords are never shown.",
+        "description": "The workspace's own databases, by name. Passwords are never shown, and where each one is\n(host, port, database, login) only to admins.",
         "operationId": "list_connections_connections_get",
         "responses": {
           "200": {
@@ -6832,6 +9046,322 @@
         ]
       }
     },
+    "/conversations/{conversation_id}/feedback": {
+      "get": {
+        "description": "Your ratings in one conversation, to show the thumbs as you left them.",
+        "operationId": "my_ratings_conversations__conversation_id__feedback_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyRatings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not an admin (the review routes)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such turn, rating or example (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A 👎 can't become an example"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Feedback isn't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "My Ratings",
+        "tags": [
+          "feedback"
+        ]
+      }
+    },
+    "/conversations/{conversation_id}/turns/{n}/feedback": {
+      "delete": {
+        "description": "Take your rating back. Already gone is fine.",
+        "operationId": "unrate_turn_conversations__conversation_id__turns__n__feedback_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "n",
+            "required": true,
+            "schema": {
+              "title": "N",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not an admin (the review routes)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such turn, rating or example (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A 👎 can't become an example"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Feedback isn't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Unrate Turn",
+        "tags": [
+          "feedback"
+        ]
+      },
+      "put": {
+        "description": "Rate one of your answers: 👍 (it can become an example) or 👎 (with what was wrong).\nRating again changes it.",
+        "operationId": "rate_turn_conversations__conversation_id__turns__n__feedback_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "n",
+            "required": true,
+            "schema": {
+              "title": "N",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyRating"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not an admin (the review routes)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such turn, rating or example (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A 👎 can't become an example"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Feedback isn't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rate Turn",
+        "tags": [
+          "feedback"
+        ]
+      }
+    },
     "/conversations/{conversation_id}/turns/{n}/rerun": {
       "post": {
         "description": "Run a saved answer's SQL again for fresh rows. No LLM call; there is no request body.\n\nIt runs on the conversation's own database (5.11), checked again by that database's validator.",
@@ -6955,7 +9485,7 @@
     },
     "/health": {
       "get": {
-        "description": "Liveness check: the server is up. It doesn't touch the DB or LLM (see DEV_GUIDE).",
+        "description": "Liveness check: the server is up. It doesn't touch the DB or LLM (see DEV_GUIDE).\n\n`async def` (audit QM-13): it runs on the event loop, not in a worker thread, so it still\nanswers when slow requests hold every thread (the container healthcheck must not fail then).",
         "operationId": "health_health_get",
         "responses": {
           "200": {
@@ -6972,6 +9502,265 @@
         "summary": "Health",
         "tags": [
           "ops"
+        ]
+      }
+    },
+    "/inbox": {
+      "get": {
+        "description": "Your alerts, reports and notices, newest first, and how many are unread.",
+        "operationId": "get_inbox_inbox_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such watch, conversation or turn (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Already the most watches allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body, or an alert on no time series"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many re-runs: wait Retry-After seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Alerts aren't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Inbox",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/inbox/read-all": {
+      "post": {
+        "description": "Mark every item read.",
+        "operationId": "read_all_inbox_read_all_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such watch, conversation or turn (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Already the most watches allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body, or an alert on no time series"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many re-runs: wait Retry-After seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Alerts aren't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read All",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/inbox/{item_id}/read": {
+      "post": {
+        "description": "Mark one item read. Already read, or gone, is fine.",
+        "operationId": "read_item_inbox__item_id__read_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such watch, conversation or turn (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Already the most watches allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body, or an alert on no time series"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many re-runs: wait Retry-After seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Alerts aren't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Item",
+        "tags": [
+          "alerts"
         ]
       }
     },
@@ -7634,6 +10423,478 @@
         "summary": "Put Table Access",
         "tags": [
           "databases"
+        ]
+      }
+    },
+    "/watches": {
+      "get": {
+        "description": "Your watches in this workspace, in the order you made them.",
+        "operationId": "list_watches_watches_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such watch, conversation or turn (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Already the most watches allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body, or an alert on no time series"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many re-runs: wait Retry-After seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Alerts aren't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Watches",
+        "tags": [
+          "alerts"
+        ]
+      },
+      "post": {
+        "description": "Watch a saved answer: an alert when its newest value is unusual, or a report on a\nschedule. Its SQL runs once now, as a re-run, to check it.",
+        "operationId": "create_watch_watches_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Watch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such watch, conversation or turn (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Already the most watches allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body, or an alert on no time series"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many re-runs: wait Retry-After seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Alerts aren't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Watch",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/watches/{watch_id}": {
+      "delete": {
+        "description": "Delete a watch and its inbox items. Already gone is fine.",
+        "operationId": "delete_watch_watches__watch_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "watch_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Watch Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such watch, conversation or turn (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Already the most watches allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body, or an alert on no time series"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many re-runs: wait Retry-After seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Alerts aren't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Watch",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/watches/{watch_id}/resume": {
+      "post": {
+        "description": "Let a paused watch run on its schedule again, from its next moment.",
+        "operationId": "resume_watch_watches__watch_id__resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "watch_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Watch Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Watch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such watch, conversation or turn (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Already the most watches allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body, or an alert on no time series"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many re-runs: wait Retry-After seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Alerts aren't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Resume Watch",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/watches/{watch_id}/run": {
+      "post": {
+        "description": "Run a watch now, as on its schedule (an alert only writes to the inbox if it finds\nsomething). A paused watch that runs fine runs on its schedule again.",
+        "operationId": "run_watch_watches__watch_id__run_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "watch_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Watch Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Watch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not logged in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such watch, conversation or turn (of yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Already the most watches allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An invalid body, or an alert on no time series"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many re-runs: wait Retry-After seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Alerts aren't available"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Run Watch",
+        "tags": [
+          "alerts"
         ]
       }
     }

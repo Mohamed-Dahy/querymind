@@ -32,7 +32,7 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from evals.golden_set import GOLDEN_DIR, GoldenQuestion, Tier
-from querymind.config import Settings
+from querymind.config import MAX_RESULT_BYTES_CEILING, Settings
 
 BIRD_DIR = Path(__file__).parents[1] / "data" / "raw" / "bird"
 QUESTIONS_FILE = BIRD_DIR / "mini_dev_postgresql.json"
@@ -252,7 +252,7 @@ def bird_settings(settings: Settings, database: str) -> Settings:
 
     - The whole schema: BIRD gives a model the whole database (each has at most 13 tables).
     - Nothing of ours in the prompt: no Northwind/Chinook definitions or examples.
-    - A row cap big enough for every gold answer (BIRD_MAX_ROWS).
+    - A row cap big enough for every gold answer (BIRD_MAX_ROWS), and room for their bytes (QM-01).
     """
     return settings.model_copy(
         update={
@@ -261,6 +261,7 @@ def bird_settings(settings: Settings, database: str) -> Settings:
             "few_shot_examples": 0,
             "schema_retrieval": "off",
             "max_rows": BIRD_MAX_ROWS,
+            "max_result_bytes": MAX_RESULT_BYTES_CEILING,
         }
     )
 

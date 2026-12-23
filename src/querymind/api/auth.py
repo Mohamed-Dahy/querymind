@@ -38,7 +38,7 @@ from querymind.auth.passwords import (
 )
 from querymind.auth.tokens import Role, TokenService, hash_refresh_token, new_refresh_token
 from querymind.config import Settings
-from querymind.store.accounts import Account, AccountStore
+from querymind.store.accounts import Account, AccountStore, own_workspace_name
 from querymind.store.audit import AuditEntry, AuditStore
 
 REFRESH_COOKIE = "qm_refresh"
@@ -138,17 +138,23 @@ def _logged_in(
         httponly=True,  # JavaScript can't read it
         samesite="strict",  # never sent by a request another site starts
     )
+    # A reply with a token must never be kept by a browser or proxy cache (RFC 6749 §5.1;
+    # audit QM-18): a shared computer's cache would hand it to the next person.
+    response.headers["Cache-Control"] = "no-store"
     access, seconds = tokens.issue_access(account.auth_user())
     return TokenResponse(access_token=access, expires_in=seconds, user=_me(account))
 
 
-def _account_line(action: Literal["signup", "login"], account: Account) -> AuditEntry:
+def _account_line(
+    action: Literal["signup", "login"], account: Account, detail: str | None = None
+) -> AuditEntry:
     return AuditEntry(
         action=action,
         outcome="ok",
         user_id=account.user_id,
         workspace_id=account.workspace_id,
         email=account.email,
+        detail=detail,
     )
 
 
@@ -175,7 +181,7 @@ def signup(
     if limits is not None:
         limits.check_signup(client_ip(request))  # 5.6, before any hashing
     email = body.email.lower()
-    name = f"{email.split('@')[0]}'s workspace"[:100]
+    name = own_workspace_name(email)
     try:
         account = accounts.sign_up(email, hash_password(body.password), workspace_name=name)
     except EmailTakenError:
@@ -204,20 +210,27 @@ def login(
         limits.check_login(client_ip(request), email)
     found = accounts.find_login(email)
     # Checked even when there's no account (against a dummy hash), so both take the same time.
-    if not verify_password(found[1] if found else None, body.password) or found is None:
+    if not verify_password(found.password_hash if found else None, body.password) or found is None:
         # The email as typed, and the account if there is one: many of these = someone guessing.
         line = AuditEntry(
             action="login_failed",
             outcome="invalid_login",
             email=email,
-            user_id=found[0].user_id if found else None,
-            workspace_id=found[0].workspace_id if found else None,
+            user_id=found.user_id if found else None,
+            workspace_id=found.account.workspace_id if found and found.account else None,
         )
         audit_trail.write(audit, line)
         raise InvalidLoginError("Wrong email or password.")
-    account, stored_hash = found
-    audit_trail.write(audit, _account_line("login", account))
-    if needs_rehash(stored_hash):
+    # In no workspace (an account from before every user kept one): only now, with the right
+    # password, do they get a new one of their own. Before the check, anyone could make one.
+    account, detail = found.account, None
+    if account is None:
+        account = accounts.home(found.user_id, found.email)
+        detail = "was in no workspace, so got a new one of their own"
+        if account is None:  # deleted or disabled since find_login, a moment ago
+            raise InvalidLoginError("Wrong email or password.")
+    audit_trail.write(audit, _account_line("login", account, detail))
+    if needs_rehash(found.password_hash):
         accounts.set_password_hash(account.user_id, hash_password(body.password))
     refresh = new_refresh_token()
     accounts.start_session(account, hash_refresh_token(refresh), _expiry(auth[1]))

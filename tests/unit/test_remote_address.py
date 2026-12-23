@@ -19,7 +19,14 @@ from querymind.db.errors import (
     RemoteUnreachableError,
     UnsafeConnectionError,
 )
-from querymind.db.remote import ConnectionSpec, check_address, connect_remote, is_public
+from querymind.db.remote import (
+    WAIT_MARGIN_SECONDS,
+    CappedConnection,
+    ConnectionSpec,
+    check_address,
+    connect_remote,
+    is_public,
+)
 
 PUBLIC = "93.184.216.34"  # a public address (documentation ranges are not "global")
 PASSWORD = SecretStr("correct-horse-battery-staple")
@@ -166,7 +173,7 @@ def test_names_libpq_could_misread_are_refused(fields: dict[str, str]) -> None:
 
 
 class Recorder:
-    """Stands in for psycopg.connect: keeps the connection string, returns a fake connection."""
+    """Stands in for CappedConnection.connect: keeps the connection string, returns a fake one."""
 
     def __init__(self, error: Exception | None = None) -> None:
         self.conninfo: dict[str, str] = {}
@@ -187,9 +194,9 @@ def test_it_connects_to_the_checked_address_with_tls_verified(
 ) -> None:
     asked = resolves_to(monkeypatch, PUBLIC)
     recorder = Recorder()
-    monkeypatch.setattr(psycopg, "connect", recorder)
+    monkeypatch.setattr(CappedConnection, "connect", recorder)
 
-    conn = connect_remote(SPEC, PASSWORD)
+    conn = connect_remote(SPEC, PASSWORD, statement_timeout_s=10)
 
     info = recorder.conninfo
     assert info["hostaddr"] == PUBLIC  # DNS can't change between the check and the connect
@@ -199,24 +206,44 @@ def test_it_connects_to_the_checked_address_with_tls_verified(
     assert asked == ["db.example.com"]
 
 
+def test_no_round_trip_waits_longer_than_the_callers_timeout_plus_a_margin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Audit QM-12: the cap is the caller's statement timeout + the margin; keepalives notice a
+    # dead network on an idle connection.
+    resolves_to(monkeypatch, PUBLIC)
+    recorder = Recorder()
+    monkeypatch.setattr(CappedConnection, "connect", recorder)
+
+    conn = connect_remote(SPEC, PASSWORD, statement_timeout_s=30)
+
+    assert conn.max_wait == 30 + WAIT_MARGIN_SECONDS
+    info = recorder.conninfo
+    assert (info["connect_timeout"], info["keepalives"], info["tcp_user_timeout"]) == (
+        "10",
+        "1",
+        "60000",
+    )
+
+
 def test_it_checks_the_address_again_at_every_connect(monkeypatch: pytest.MonkeyPatch) -> None:
     """DNS rebinding: public when saved, private later. The second connect is refused."""
     resolves_to(monkeypatch, PUBLIC)
-    monkeypatch.setattr(psycopg, "connect", Recorder())
-    connect_remote(SPEC, PASSWORD)
+    monkeypatch.setattr(CappedConnection, "connect", Recorder())
+    connect_remote(SPEC, PASSWORD, statement_timeout_s=10)
 
     resolves_to(monkeypatch, "169.254.169.254")
     with pytest.raises(UnsafeConnectionError):
-        connect_remote(SPEC, PASSWORD)
+        connect_remote(SPEC, PASSWORD, statement_timeout_s=10)
 
 
 @pytest.mark.parametrize("sslmode", ["prefer", "disable"])
 def test_unencrypted_is_for_development_only(monkeypatch: pytest.MonkeyPatch, sslmode: str) -> None:
-    monkeypatch.setattr(psycopg, "connect", Recorder())
+    monkeypatch.setattr(CappedConnection, "connect", Recorder())
     spec = SPEC.model_copy(update={"sslmode": sslmode})
 
     with pytest.raises(UnsafeConnectionError, match="encrypted"):
-        connect_remote(spec, PASSWORD)
+        connect_remote(spec, PASSWORD, statement_timeout_s=10)
 
 
 @pytest.mark.parametrize(
@@ -238,10 +265,10 @@ def test_connect_failures_say_what_to_fix_and_nothing_more(
     monkeypatch: pytest.MonkeyPatch, message: str, error: type[Exception], says: str
 ) -> None:
     resolves_to(monkeypatch, PUBLIC)
-    monkeypatch.setattr(psycopg, "connect", Recorder(psycopg.OperationalError(message)))
+    monkeypatch.setattr(CappedConnection, "connect", Recorder(psycopg.OperationalError(message)))
 
     with pytest.raises(error) as failed:
-        connect_remote(SPEC, PASSWORD)
+        connect_remote(SPEC, PASSWORD, statement_timeout_s=10)
 
     assert says in str(failed.value)
     assert "10.0.0.5" not in str(failed.value)  # the server's text stays in our log

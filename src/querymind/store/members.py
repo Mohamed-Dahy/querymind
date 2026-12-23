@@ -2,19 +2,29 @@
 
     members = MemberStore(settings)
     members.list(workspace_id)                          # every member, oldest first
-    members.add(workspace_id, "ana@example.com", "viewer")
+    members.add(workspace_id, "ana@example.com", "viewer", needs_checked_email=True)
     members.set_role(workspace_id, user_id, "analyst")  # -> (the member now, their old role)
-    members.remove(workspace_id, user_id)               # -> the member as they were
+    members.remove(workspace_id, user_id)               # -> Removal: the member as they were
 
 Only an admin calls these (api/members.py). A member is a row of `querymind_app.memberships`; the
 person must have signed up already (no invitations). The role decides the tables (5.2), the
 masking (5.4) and every-row access (5.3), and the API reads it fresh on every request, so a change
 here applies at the member's next request.
 
+**Adding someone trusts their email only once it is proved** (audit QM-06). Sign-up doesn't check
+addresses, so anyone can sign up as `cfo@acme.com`; if Acme's admin then adds that address, the
+impostor is in. When the server sends email, `add` needs the address verified (the 8.3 email
+check: its owner opened a link sent to it). Without email nothing can be proved: the API still
+adds, and tells the admin the address is unverified. Each member carries `email_checked`.
+
 **A workspace always keeps an admin.** Demoting or removing the last (enabled) admin is refused,
 yourself included. Two admins demoting each other at the same moment could each see "there's
 another admin" and both succeed; so each change first locks the workspace's admin rows
 (`SELECT … FOR UPDATE`), and the second one waits, then counts again.
+
+**A user always keeps a workspace.** Removed from their last one, they get a new empty one of their
+own in the same transaction, as at sign-up (store/accounts.py `ensure_own_workspace`); otherwise
+they could never log in again.
 
 Like the other stores: one connection per call, every value passed as a parameter.
 """
@@ -33,9 +43,11 @@ from querymind.auth.tokens import Role
 from querymind.config import Settings
 from querymind.db.connection import AppConnect, connect_app
 from querymind.db.errors import DatabaseUnavailableError
+from querymind.store.accounts import ensure_own_workspace
 from querymind.store.errors import (
     AccountNotFoundError,
     AlreadyMemberError,
+    EmailNotVerifiedError,
     LastAdminError,
     MemberNotFoundError,
     StoreUnavailableError,
@@ -43,8 +55,14 @@ from querymind.store.errors import (
 
 logger = logging.getLogger(__name__)
 
+NOT_VERIFIED = (
+    "Their email isn't verified yet. Ask them to verify it on their Alerts page (it sends them a "
+    "link), then add them again."
+)
+
 _MEMBER = """
-    SELECT m.user_id, u.email, m.role, m.row_scope, m.created_at AS added_at
+    SELECT m.user_id, u.email, m.role, m.row_scope, m.created_at AS added_at,
+           u.email_checked_at IS NOT NULL AS email_checked
     FROM querymind_app.memberships AS m
     JOIN querymind_app.users AS u ON u.id = m.user_id
 """
@@ -60,6 +78,17 @@ class Member(BaseModel):
     role: Role
     row_scope: tuple[str, ...] | None  # None = every row (and always for an admin)
     added_at: datetime
+    email_checked: bool  # its owner proved the address (8.3 email check)
+
+
+class Removal(BaseModel):
+    """A removed member, as they were (for the audit log), and the workspace they got if this
+    was their last one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    member: Member
+    new_workspace_id: UUID | None = None
 
 
 class MemberStore:
@@ -97,20 +126,31 @@ class MemberStore:
                 .fetchall()
             )
 
-    def add(self, workspace_id: UUID, email: str, role: Role) -> Member:
+    def add(
+        self, workspace_id: UUID, email: str, role: Role, *, needs_checked_email: bool
+    ) -> Member:
         """Add a signed-up user to the workspace with `role` (and every row: no scope yet).
+
+        `needs_checked_email`: refuse an address its owner hasn't verified (True when the server
+        sends email). No default: each caller decides, so none trusts an email by forgetting.
 
         Raises:
             AccountNotFoundError: no enabled account has this email (they sign up first).
+            EmailNotVerifiedError: `needs_checked_email`, and the address isn't verified.
             AlreadyMemberError: they are a member already (their role is changed with set_role).
         """
         with self._transaction() as conn:
             user = conn.execute(
-                "SELECT id FROM querymind_app.users WHERE email = %s AND NOT disabled",
+                """
+                SELECT id, email_checked_at FROM querymind_app.users
+                WHERE email = %s AND NOT disabled
+                """,
                 (email.lower(),),
             ).fetchone()
             if user is None:
                 raise AccountNotFoundError("No account has this email: they need to sign up first.")
+            if needs_checked_email and user[1] is None:
+                raise EmailNotVerifiedError(NOT_VERIFIED)
             # DO NOTHING + no row back = the membership was there already (also when two admins
             # add the same person at once: the second one is told, nothing breaks).
             added = conn.execute(
@@ -155,12 +195,13 @@ class MemberStore:
             raise StoreUnavailableError("The role wasn't changed.")
         return after, before.role
 
-    def remove(self, workspace_id: UUID, user_id: UUID) -> Member:
+    def remove(self, workspace_id: UUID, user_id: UUID) -> Removal:
         """Take a member out of the workspace. Returns them as they were (for the audit log).
 
         Their conversations in this workspace stay (they are theirs); added again, they see them
         again. Their next request is refused (the API reads the membership every time) and their
-        next refresh takes them to their own workspace (store/accounts.py).
+        next refresh takes them to their own workspace (store/accounts.py). Was this their last
+        workspace? Then they get a new empty one of their own, in this same transaction.
 
         Raises:
             MemberNotFoundError: not a member of this workspace.
@@ -172,7 +213,9 @@ class MemberStore:
                 "DELETE FROM querymind_app.memberships WHERE workspace_id = %s AND user_id = %s",
                 (workspace_id, user_id),
             )
-        return member
+            # After the admin locks above, always in this order: no deadlock with another removal.
+            new_workspace = ensure_own_workspace(conn, user_id, member.email)
+        return Removal(member=member, new_workspace_id=new_workspace)
 
     def _guarded(
         self, conn: psycopg.Connection, workspace_id: UUID, user_id: UUID, *, keeps_admin: bool

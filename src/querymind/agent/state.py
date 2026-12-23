@@ -20,26 +20,32 @@ only set to None). Check "is there a result?" with `state.get("result") is not N
 """
 
 import operator
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Annotated, TypedDict
 
 import psycopg
 from langgraph.types import Overwrite
 
+from querymind.agent.router import Route
 from querymind.agent.schemas import (
     AnswerSummary,
+    CacheHit,
     Clarification,
     ConfidenceLevel,
     FewShotExample,
+    LearnedExample,
     SanityWarning,
     SqlAttempt,
     SqlDraft,
     Turn,
 )
+from querymind.cache.answer_cache import CachedAnswer
 from querymind.config import Settings
 from querymind.db.executor import QueryResult
+from querymind.insights.change import ChangeRequest
 from querymind.llm import LLMProvider
+from querymind.llm.usage import MeteredLLM
 from querymind.safety.pii import PiiGuard
 from querymind.safety.row_scope import RowScope
 from querymind.semantic.retrieval import SchemaRetriever, SchemaSelection
@@ -78,6 +84,12 @@ class AgentState(TypedDict, total=False):
     attempts: Annotated[list[SqlAttempt], operator.add]
     needs_repair: bool  # True after a failed or suspicious query: route to repair_sql
     answer: AnswerSummary | None
+    route: Route | None  # 9.3: easy or hard, set by retrieve_schema when the run can route
+    # 9.2, the answer cache: may this turn be looked up and kept (a first question, not a
+    # "why"), the hit it found, and whether today's checks refused the reused SQL.
+    cache_eligible: bool
+    cache_hit: CacheHit | None
+    cache_refused: bool
     # The conversation so far (2.6): the only field that outlives a turn.
     history: Annotated[list[Turn], keep_last_turns]
 
@@ -108,6 +120,10 @@ def new_turn(*, question: str, schema_text: str, table_names: list[str]) -> Agen
         "attempts": Overwrite([]),  # type: ignore[typeddict-item]
         "needs_repair": False,
         "answer": None,
+        "route": None,
+        "cache_eligible": False,
+        "cache_hit": None,
+        "cache_refused": False,
     }
 
 
@@ -118,6 +134,7 @@ CHECKPOINT_TYPES = [
     for cls in (
         QueryResult,
         AnswerSummary,
+        CacheHit,
         Clarification,
         FewShotExample,
         SanityWarning,
@@ -136,6 +153,11 @@ def require[T](value: T | None, field: str) -> T:
     return value
 
 
+# 9.3: steps light enough for the small model on every question: rewriting a follow-up for the
+# search, reranking tables, and putting the rows into a sentence.
+SMALL_STEPS = frozenset({"rewrite", "rerank", "summarize"})
+
+
 @dataclass(frozen=True)
 class AgentContext:
     """The tools one run uses. Not saved with the state."""
@@ -149,3 +171,26 @@ class AgentContext:
     pii_guard: PiiGuard | None = None
     # 5.3: the rows this user may see, handed to the database with every query (None = every row).
     row_scope: RowScope = None
+    # 7.2: a "Why did it change?" run: the SQL must return the breakdown's 4 columns (the
+    # prompt adds how, check_result repairs another shape). None: an ordinary question.
+    change: ChangeRequest | None = None
+    # 9.3: the small model, when the demo key routes (None: every step uses `llm`).
+    llm_small: LLMProvider | None = None
+    # 9.2: question → an earlier answer's SQL to reuse, or None (no cache: tests, evals).
+    find_cached: Callable[[str], CachedAnswer | None] | None = None
+    # 9.5: (question, how many) → this workspace's learned examples for this database, best
+    # first. None: only the YAML examples (tests, evals, a server without feedback).
+    find_examples: Callable[[str, int], Sequence[LearnedExample]] | None = None
+
+    def llm_for(self, step: str, *, easy: bool = False) -> LLMProvider:
+        """The run's LLM for one agent step (9.1: its calls are named after `step` in the trace).
+
+        9.3, with a small model: the light steps (`SMALL_STEPS`) always use it; `generate_sql` only
+        for an easy question; a repair always uses the strong model, so a small model's mistake
+        is fixed by the big one.
+        """
+        small = self.llm_small is not None and (
+            step in SMALL_STEPS or (step == "generate_sql" and easy)
+        )
+        llm = self.llm_small if small and self.llm_small is not None else self.llm
+        return llm.for_step(step) if isinstance(llm, MeteredLLM) else llm

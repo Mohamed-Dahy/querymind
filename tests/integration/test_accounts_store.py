@@ -78,9 +78,8 @@ def test_sign_up_makes_the_user_an_admin_of_their_own_workspace(
     found = accounts.find_login(account.email)
 
     assert found is not None
-    login, stored_hash = found
-    assert login == account
-    assert verify_password(stored_hash, "a long enough password")
+    assert found.account == account
+    assert verify_password(found.password_hash, "a long enough password")
     assert accounts.account(account.user_id, account.workspace_id) == account
 
 
@@ -113,6 +112,28 @@ def test_no_account_and_disabled_accounts_cant_log_in(
 
     assert accounts.find_login(account.email) is None
     assert accounts.account(account.user_id, account.workspace_id) is None
+
+
+def test_an_account_in_no_workspace_is_found_and_home_gives_it_one_once(
+    accounts: AccountStore, account: Account, app_conn: psycopg.Connection
+) -> None:
+    """The lockout (2026-11-16): an account in no workspace was "not found", so every login
+    said "Wrong email or password". Now it is found, and `home` (after the password) heals it."""
+    app_conn.execute(f"DELETE FROM {SCHEMA}.workspaces WHERE id = %s", (account.workspace_id,))
+
+    found = accounts.find_login(account.email)
+    assert found is not None and found.account is None
+    assert verify_password(found.password_hash, "a long enough password")
+
+    home = accounts.home(account.user_id, account.email)
+    again = accounts.home(account.user_id, account.email)
+    try:
+        assert home is not None and home.role == "admin"
+        assert again == home  # a second login finds it: no second workspace
+        assert [w.workspace_id for w in accounts.workspaces(account.user_id)] == [home.workspace_id]
+    finally:
+        if home is not None:
+            app_conn.execute(f"DELETE FROM {SCHEMA}.workspaces WHERE id = %s", (home.workspace_id,))
 
 
 # --- Refresh tokens -----------------------------------------------------------------------------

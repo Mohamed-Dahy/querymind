@@ -37,6 +37,20 @@ export const ROUTES: { path: string; heading: string; title: string; code?: stri
     title: 'Data explorer · QueryMind',
     code: 'src/explorer/TablePage.tsx',
   },
+  // U7.8: watches and the inbox (the mock API's seed: an alert that fired, a paused report).
+  {
+    path: '/alerts',
+    heading: 'Alerts',
+    title: 'Alerts · QueryMind',
+    code: 'src/pages/AlertsPage.tsx',
+  },
+  // 8.3: the email check link's page, without a token here (it says to use the email's link).
+  {
+    path: '/verify-email',
+    heading: 'Email check',
+    title: 'Email check · QueryMind',
+    code: 'src/pages/VerifyEmailPage.tsx',
+  },
   {
     path: '/evals',
     heading: 'Evals lab',
@@ -77,6 +91,13 @@ export const ROUTES: { path: string; heading: string; title: string; code?: stri
     path: '/settings/databases',
     heading: 'Settings',
     title: 'Databases · Settings · QueryMind',
+    code: 'src/settings/SettingsLayout.tsx',
+  },
+  // U7.9b: the admins' review of 👍/👎 (the mock API's seed: one of each, one learned example).
+  {
+    path: '/settings/feedback',
+    heading: 'Settings',
+    title: 'Feedback · Settings · QueryMind',
     code: 'src/settings/SettingsLayout.tsx',
   },
   { path: '/no/such/page', heading: 'Page not found', title: 'Page not found · QueryMind' },

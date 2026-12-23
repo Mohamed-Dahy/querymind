@@ -1,4 +1,5 @@
 import {
+  Bell,
   Database,
   Gauge,
   LayoutGrid,
@@ -13,6 +14,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router'
 
 import { useAuthStatus } from '@/api/session'
+import { useInbox } from '@/api/watches'
 import { UserMenu } from '@/auth/UserMenu'
 import { CanvasProvider } from '@/canvas/CanvasProvider'
 import { useNewConversation } from '@/canvas/useConversation'
@@ -219,7 +221,45 @@ function usePalette(enabled: boolean) {
   return { open, loaded, opener, setOpen, show }
 }
 
-/** The left rail (a row on phones): the three areas, then the history (logged in only). */
+/**
+ * Alerts (U7.8), logged in only: its link with how many inbox items are unread, asked again every
+ * minute. The link's name is its visible text plus a word for screen readers ("Alerts 2 unread"):
+ * no aria-label, because the name must contain what is seen ("Alerts 2"; axe's
+ * label-content-name-mismatch), so voice control's "click Alerts 2" works too.
+ */
+function AlertsLink({ current }: { current: boolean }) {
+  const unread = useInbox().data?.unread ?? 0
+  return (
+    <li>
+      <Link
+        to="/alerts"
+        aria-current={current ? 'page' : undefined}
+        className={cn(
+          'relative flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-2 text-sm transition-colors sm:justify-start sm:px-3',
+          current ? 'font-medium text-fg' : 'text-fg-muted hover:bg-muted hover:text-fg',
+        )}
+      >
+        {current && <NavIndicator />}
+        <Bell aria-hidden="true" className={cn('relative size-4', current && 'text-signal')} />
+        {/* On a phone the menu is one row (375 px fits Canvas, Explore, Evals and two icons): the
+            bell with the count on its corner, the word for screen readers, as the top bar's
+            buttons do. From 640 px the word comes back and the count sits at the end. */}
+        <span className="relative sr-only sm:not-sr-only">Alerts</span>
+        {unread > 0 && (
+          <>
+            {/* Real spaces between the parts (a space inside an sr-only span is trimmed). */}{' '}
+            <span className="absolute top-1 right-0.5 rounded-full bg-signal px-1 text-[0.6875rem] leading-4 font-semibold text-on-signal tabular-nums sm:relative sm:top-auto sm:right-auto sm:ml-auto sm:px-1.5 sm:text-xs">
+              {unread}
+            </span>{' '}
+            <span className="sr-only">unread</span>
+          </>
+        )}
+      </Link>
+    </li>
+  )
+}
+
+/** The left rail (a row on phones): the three areas and Alerts, then the history (logged in only). */
 function NavRail({ deletes, loggedIn }: { deletes: DeleteWithUndo; loggedIn: boolean }) {
   const { pathname } = useLocation()
   // Explore opens on the current database (U7.1b).
@@ -257,6 +297,7 @@ function NavRail({ deletes, loggedIn }: { deletes: DeleteWithUndo; loggedIn: boo
               </li>
             )
           })}
+          {loggedIn && <AlertsLink current={pathname.startsWith('/alerts')} />}
           {loggedIn && (
             <li className="ml-auto md:hidden">
               <button
@@ -267,10 +308,11 @@ function NavRail({ deletes, loggedIn }: { deletes: DeleteWithUndo; loggedIn: boo
                   setSheetLoaded(true)
                   setSheetOpen(true)
                 }}
-                className="flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm sm:px-3 text-fg-muted transition-colors hover:bg-muted hover:text-fg"
+                className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-2 text-sm sm:px-3 text-fg-muted transition-colors hover:bg-muted hover:text-fg"
               >
                 <History aria-hidden="true" className="size-4" />
-                History
+                {/* Icon only below 640 px (the word for screen readers), so the row fits. */}
+                <span className="sr-only sm:not-sr-only">History</span>
               </button>
             </li>
           )}

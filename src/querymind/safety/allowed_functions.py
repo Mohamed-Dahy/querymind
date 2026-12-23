@@ -91,7 +91,7 @@ ALLOWED_FUNCTION_TYPES: frozenset[type[exp.Func]] = frozenset(
         exp.If,  # the WHEN branches of a CASE
         exp.Coalesce,
         exp.Nullif,
-        exp.Cast,  # CAST(x AS t) and x::t
+        exp.Cast,  # CAST(x AS t) and x::t; only to ALLOWED_TYPES (audit QM-02)
         exp.Exists,  # WHERE EXISTS (SELECT ...)
         # Rows and arrays
         exp.ExplodingGenerateSeries,  # generate_series
@@ -117,5 +117,39 @@ ALLOWED_ANONYMOUS_FUNCTIONS: frozenset[str] = frozenset(
         "make_interval",
         "make_timestamp",
         "width_bucket",
+    }
+)
+
+# The types a query may name: in a cast (`x::int`, `CAST(x AS date)`) or a typed literal
+# (`DATE '1997-01-01'`). Audit QM-02: a cast runs the type's own input function, so
+# `'pg_authid'::regclass` looks a name up in the system catalogs, and `oid::regrole` lists roles.
+# Every reg* type, oid, and anything sqlglot only knows by name (enums, pg_catalog.xid...) is
+# refused. These are the types the golden, BIRD and few-shot SQL use, and the everyday ones next
+# to them.
+ALLOWED_TYPES: frozenset[exp.DType] = frozenset(
+    {
+        # Numbers: smallint/int2, int/integer/int4, bigint/int8, numeric/decimal,
+        # real/float4 (FLOAT), double precision/float/float8 (DOUBLE)
+        exp.DataType.Type.SMALLINT,
+        exp.DataType.Type.INT,
+        exp.DataType.Type.BIGINT,
+        exp.DataType.Type.DECIMAL,
+        exp.DataType.Type.FLOAT,
+        exp.DataType.Type.DOUBLE,
+        # Text: text, varchar/character varying, char(n), bpchar (char without a length)
+        exp.DataType.Type.TEXT,
+        exp.DataType.Type.VARCHAR,
+        exp.DataType.Type.CHAR,
+        exp.DataType.Type.BPCHAR,
+        # Dates and times
+        exp.DataType.Type.DATE,
+        exp.DataType.Type.TIME,
+        exp.DataType.Type.TIMETZ,
+        exp.DataType.Type.TIMESTAMP,
+        exp.DataType.Type.TIMESTAMPTZ,
+        exp.DataType.Type.INTERVAL,
+        exp.DataType.Type.BOOLEAN,
+        # int[], text[]...: the element type is its own DataType node, checked like any other.
+        exp.DataType.Type.ARRAY,
     }
 )

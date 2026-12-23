@@ -1,7 +1,9 @@
 # CI: runs on every push and pull request.
 #   checks       -> ruff (lint + format), mypy, unit tests (no database, no real LLM)
 #   integration  -> real Postgres + pgvector, seeded, then the read-only role tests
-#   web          -> the React UI: lint, types, tests, build, bundle budget, browser smoke, OpenAPI drift check
+#   web          -> the React UI: lint, types, tests, build, bundle budget, OpenAPI drift check
+#   e2e          -> browser smoke + accessibility, in 2 parallel shards
+#   images       -> the production Docker images build, and the stack answers through nginx (6.2)
 name: CI
 
 on:
@@ -23,10 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           enable-cache: true
 
@@ -80,10 +82,10 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           enable-cache: true
 
@@ -111,17 +113,17 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Install Node (version from web/.nvmrc)
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: web/.nvmrc
           cache: npm
           cache-dependency-path: web/package-lock.json
 
       - name: Install uv (the drift check runs the Python export)
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           enable-cache: true
 
@@ -174,10 +176,10 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Install Node (version from web/.nvmrc)
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: web/.nvmrc
           cache: npm
@@ -194,9 +196,68 @@ jobs:
 
       - name: Upload the Playwright report (failed runs only)
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # One name per shard: two uploads with the same name would clash.
           name: playwright-report-${{ matrix.shard }}
           path: web/playwright-report/
           retention-days: 7
+
+  # The production images (6.2): both build, and the whole stack starts and answers through nginx.
+  # A packaging mistake (a file missing from the image, a bad nginx rule, a header that vanished)
+  # fails here, on the push that caused it, instead of on AWS. Nothing is pushed anywhere (ECR: 6.4).
+  images:
+    name: Production images (build + stack smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # A throwaway .env: .env.example's values, plus the two secrets the API refuses to start
+      # without, made fresh for this run. APP_ENV=prod (the prod compose) also refuses the example
+      # passwords and keys (audit QM-C1): fresh passwords, a fake Groq key (no question is asked),
+      # and no Google key (no schema index: the whole schema, as before).
+      - name: Make a throwaway .env
+        run: |
+          cp .env.example .env
+          sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
+          key=$(python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())")
+          sed -i "s|^SECRETS_KEY=.*|SECRETS_KEY=$key|" .env
+          for name in POSTGRES_ADMIN_PASSWORD ANALYST_RO_PASSWORD APP_DB_PASSWORD; do
+            sed -i "s|^$name=.*|$name=$(openssl rand -hex 16)|" .env
+          done
+          sed -i "s|^GROQ_API_KEY=.*|GROQ_API_KEY=gsk_ci_$(openssl rand -hex 16)|" .env
+          sed -i '/^GOOGLE_API_KEY=/d' .env
+          # Fails here, clearly, if .env.example gains a placeholder this step doesn't replace.
+          if grep -nE '^[A-Z_]+=(change-me|.*_here$)' .env; then exit 1; fi
+
+      - name: Build both images
+        run: docker compose -f docker-compose.prod.yml build
+
+      # setup seeds the demo data (and skips the schema index: no real Google key here).
+      - name: Start the stack and wait until it is healthy
+        run: docker compose -f docker-compose.prod.yml up -d --wait
+
+      - name: Smoke test through nginx (routes, headers, caching, a sign-up)
+        run: bash scripts/prod_smoke.sh
+
+      # Audit QM-09: the API (healthy above, so it started without them) holds no superuser login.
+      # `test -z` only checks: nothing is printed, even if one were there.
+      - name: The API holds no database superuser password
+        run: >-
+          docker compose -f docker-compose.prod.yml exec -T api
+          sh -c 'test -z "${POSTGRES_ADMIN_USER:-}" && test -z "${POSTGRES_ADMIN_PASSWORD:-}"'
+
+      # Audit QM-35: links in emails point at this stack's web app, not the dev server (:5173).
+      - name: Email links point at the web app
+        run: >-
+          docker compose -f docker-compose.prod.yml exec -T api
+          sh -c 'test "$APP_BASE_URL" = "http://localhost:8080"'
+
+      - name: Show the containers' logs (failed runs only)
+        if: failure()
+        run: docker compose -f docker-compose.prod.yml logs --no-color
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f docker-compose.prod.yml down -v

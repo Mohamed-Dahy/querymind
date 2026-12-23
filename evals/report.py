@@ -58,6 +58,9 @@ class Outcome:
     llm_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    # 9.3: each call at its own model's list price; None = unknown (an unpriced model, or a
+    # report from before 9.3).
+    cost_usd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +103,7 @@ class Summary:
     input_tokens: float = 0.0
     output_tokens: float = 0.0
     total_tokens: int = 0
+    cost_usd: float | None = None  # 9.3: mean list price per scored question; None = unknown
 
 
 AGREEMENT = {
@@ -146,7 +150,16 @@ def summarize_outcomes(outcomes: Sequence[Outcome]) -> Summary:
         input_tokens=_mean(o.input_tokens for o in scored),
         output_tokens=_mean(o.output_tokens for o in scored),
         total_tokens=sum(o.input_tokens + o.output_tokens for o in outcomes),
+        cost_usd=_mean_cost(scored),
     )
+
+
+def _mean_cost(outcomes: Sequence[Outcome]) -> float | None:
+    """The mean list price per question, only when every question's cost is known."""
+    costs = [o.cost_usd for o in outcomes]
+    if not costs or any(cost is None for cost in costs):
+        return None
+    return sum(cost for cost in costs if cost is not None) / len(costs)
 
 
 def _mean(values: Iterable[int]) -> float:
@@ -200,6 +213,7 @@ def build_report(
         f"{summary.output_tokens:,.0f} |",
         f"| Tokens in total (LLM calls only: no embeddings; a failed call counts 0) | "
         f"{summary.total_tokens:,} |",
+        *_cost_rows(summary),
         f"| Total time | {summary.seconds:.0f} s |",
         "",
         "## By tier",
@@ -349,6 +363,13 @@ class SavedReport:
     reference_failures: dict[str, str]
     tier_names: dict[str, str]
     max_rows: int  # the row cap the run used (rescore must use the same)
+
+
+def _cost_rows(summary: Summary) -> list[str]:
+    """9.3: the mean cost row, only when every call's model has a price."""
+    if summary.cost_usd is None:
+        return []
+    return [f"| Cost per question (mean, list price) | ${summary.cost_usd:.6f} |"]
 
 
 def outcome_to_json(outcome: Outcome) -> dict[str, Any]:

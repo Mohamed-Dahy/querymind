@@ -3,8 +3,15 @@
 import psycopg
 import pytest
 
-from querymind.db.errors import QueryExecutionError, QueryTimeoutError
+from querymind.config import get_settings
+from querymind.db.errors import (
+    QueryExecutionError,
+    QueryTimeoutError,
+    QueryTooHeavyError,
+    ResultTooLargeError,
+)
 from querymind.db.executor import execute_query
+from querymind.db.query_cost import cost_limits
 from querymind.db.schema import introspect_schema
 from querymind.safety import sql_validator
 from querymind.safety.sql_validator import ValidatedQuery, validate_sql
@@ -120,12 +127,15 @@ def test_timeout_does_not_stick_to_the_connection(ro_conn: psycopg.Connection) -
 @pytest.mark.parametrize(
     ("sql", "stopped_by"),
     [
-        # Layer: the server-side cursor. DECLARE ... CURSOR only accepts a query.
-        ("DELETE FROM orders", 'syntax error at or near "DELETE"'),
-        ("UPDATE products SET unit_price = 0", 'syntax error at or near "UPDATE"'),
+        # Layer: the server-side cursor and the size check's subquery (QM-01): both accept only a
+        # query, and a data-modifying WITH is refused anywhere but the top level. DELETE and
+        # UPDATE are non-reserved words in Postgres, so inside the subquery's brackets they are
+        # read as a table name: the syntax error lands on the word after them.
+        ("DELETE FROM orders", 'syntax error at or near "FROM"'),
+        ("UPDATE products SET unit_price = 0", 'syntax error at or near "SET"'),
         (
             "WITH gone AS (DELETE FROM orders RETURNING *) SELECT count(*) FROM gone",
-            "DECLARE CURSOR must not contain data-modifying statements in WITH",
+            "WITH clause containing a data-modifying statement must be at the top level",
         ),
         ("SELECT * INTO stolen FROM orders", "SELECT ... INTO is not allowed here"),
         # Layer: the READ ONLY transaction. A write disguised as a SELECT still fails.
@@ -142,3 +152,106 @@ def test_writes_fail_even_without_the_validator(
     assert info.value.detail == stopped_by
     result = execute_query(ro_conn, validated("SELECT count(*) FROM orders"), timeout_seconds=5)
     assert result.rows == [[830]]  # nothing was deleted
+
+
+# --- The query cost check (9.4), with the real planner -------------------------------------------
+
+# Four tables crossed (830 x 2,155^3, about 8 trillion rows): far above QUERY_COST_MAX whatever the
+# plan. Three were too close to the line: a parallel plan divides the estimate by about 2.4.
+CROSS_JOIN_TOTAL = (
+    "SELECT count(*) FROM orders, order_details AS a, order_details AS b, order_details AS c"
+)
+
+
+def test_a_cross_join_counted_in_full_is_refused_before_it_runs(
+    ro_conn: psycopg.Connection,
+) -> None:
+    limits = cost_limits(get_settings())
+    assert limits is not None
+    with pytest.raises(QueryTooHeavyError):
+        execute_query(ro_conn, validated(CROSS_JOIN_TOTAL), timeout_seconds=5, cost_limits=limits)
+    # Refused at once, not after the timeout, and the connection is still usable.
+    assert execute_query(ro_conn, validated("SELECT 1"), timeout_seconds=5).rows == [[1]]
+
+
+def test_a_normal_query_has_a_small_estimate(ro_conn: psycopg.Connection) -> None:
+    limits = cost_limits(get_settings())
+    result = execute_query(
+        ro_conn, validated("SELECT count(*) FROM orders"), timeout_seconds=5, cost_limits=limits
+    )
+    assert result.rows == [[830]]
+    assert result.query_cost is not None and 0 < result.query_cost.total_cost < 1_000
+    assert not result.heavy
+
+
+def test_listing_rows_of_a_cross_join_is_cheap_because_the_limit_stops_it(
+    ro_conn: psycopg.Connection,
+) -> None:
+    result = execute_query(
+        ro_conn,
+        validated("SELECT * FROM orders, order_details"),
+        timeout_seconds=5,
+        cost_limits=cost_limits(get_settings()),
+    )
+    assert result.row_count == 100
+
+
+# --- The result size limit (audit QM-01): the database counts the bytes and stops ---------------
+
+
+def test_one_huge_value_is_stopped_before_it_is_sent(ro_conn: psycopg.Connection) -> None:
+    # One cell of about 16 kB (every ship name joined) against a 10 kB limit.
+    names = validated("SELECT string_agg(ship_name, ',') AS names FROM orders")
+    with pytest.raises(ResultTooLargeError):
+        execute_query(ro_conn, names, timeout_seconds=5, max_bytes=10_000)
+    # The transaction was rolled back: the connection still works.
+    assert execute_query(ro_conn, validated("SELECT 1"), timeout_seconds=5).rows == [[1]]
+
+
+def test_many_small_rows_over_the_limit_are_stopped(ro_conn: psycopg.Connection) -> None:
+    with pytest.raises(ResultTooLargeError):
+        execute_query(
+            ro_conn, validated("SELECT * FROM orders"), timeout_seconds=5, max_bytes=5_000
+        )
+
+
+def test_the_same_rows_under_the_limit_come_back_whole(ro_conn: psycopg.Connection) -> None:
+    result = execute_query(
+        ro_conn, validated("SELECT * FROM orders"), timeout_seconds=5, max_bytes=1_000_000
+    )
+    assert result.row_count == 100
+    assert "querymind_size_check" not in result.columns
+    assert all(len(row) == len(result.columns) for row in result.rows)
+
+
+def test_the_size_check_keeps_the_order_and_the_column_kinds(ro_conn: psycopg.Connection) -> None:
+    result = execute_query(
+        ro_conn,
+        validated("SELECT order_id, order_date FROM orders ORDER BY order_id DESC", max_rows=3),
+        timeout_seconds=5,
+    )
+    assert [row[0] for row in result.rows] == [11077, 11076, 11075]
+    assert result.column_kinds == ["number", "date"]
+    assert result.truncated
+
+
+@pytest.mark.parametrize(
+    ("sql", "columns", "rows"),
+    [
+        ("SELECT 1 + 1", ["?column?"], [[2]]),  # an unnamed column
+        ("WITH t AS (SELECT count(*) AS n FROM orders) SELECT n FROM t", ["n"], [[830]]),
+        (  # the same name twice
+            "SELECT o.order_id, d.order_id FROM orders AS o "
+            "JOIN order_details AS d ON d.order_id = o.order_id ORDER BY o.order_id, d.product_id "
+            "LIMIT 1",
+            ["order_id", "order_id"],
+            [[10248, 10248]],
+        ),
+    ],
+)
+def test_any_select_still_runs_inside_the_size_check(
+    ro_conn: psycopg.Connection, sql: str, columns: list[str], rows: list[list[int]]
+) -> None:
+    result = execute_query(ro_conn, validated(sql), timeout_seconds=5)
+    assert result.columns == columns
+    assert result.rows == rows

@@ -1,7 +1,8 @@
 """Bring your own database (5.9, ADR 012): save, list, re-test and delete a workspace's databases.
 
     POST   /connections             save one (admins): connect, check read-only, then save
-    GET    /connections             the workspace's databases (never a password)
+    GET    /connections             the workspace's databases (never a password; where they
+                                    are and which login reads them only for admins)
     POST   /connections/{id}/test   connect and check it again (admins)
     DELETE /connections/{id}        remove it and its password (admins)
 
@@ -15,6 +16,7 @@ from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
+import psycopg
 from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -33,8 +35,13 @@ from querymind.api.errors import error_response
 from querymind.api.onboarding import get_onboarder, start_if_possible
 from querymind.api.schemas import ErrorResponse
 from querymind.auth.tokens import AuthUser
-from querymind.db.errors import RemoteDatabaseError
+from querymind.db.errors import (
+    DatabaseUnavailableError,
+    RemoteDatabaseError,
+    RemoteUnreachableError,
+)
 from querymind.db.remote import (
+    CHECK_TIMEOUT_SECONDS,
     HOST_PATTERN,
     NAME_PATTERN,
     ConnectionSpec,
@@ -89,28 +96,42 @@ class SaveConnectionRequest(BaseModel):
         )
 
 
+_ADMINS_ONLY = "Admins only: null for the other roles"
+STOPPED_ANSWERING = (
+    "The database stopped answering while QueryMind checked the login. Try again; if it keeps "
+    "happening, check that the server is up and not overloaded."
+)
+
+
 class ConnectionInfo(BaseModel):
-    """A saved database, as the API shows it. There is no field for the password."""
+    """A saved database, as the API shows it. There is no field for the password.
+
+    Where it is (host, port, database) and which login reads it are for admins only (audit QM-08):
+    the other roles pick a database by name, and an address plus a login name is half of what an
+    attacker needs to try that database directly.
+    """
 
     id: UUID
     name: str
-    host: str
-    port: int
-    dbname: str
-    user: str
+    host: str | None = Field(default=None, description=_ADMINS_ONLY)
+    port: int | None = Field(default=None, description=_ADMINS_ONLY)
+    dbname: str | None = Field(default=None, description=_ADMINS_ONLY)
+    user: str | None = Field(default=None, description=_ADMINS_ONLY)
     sslmode: SslMode
     checked_at: datetime = Field(description="When it was last found reachable and read-only")
     created_at: datetime
 
     @classmethod
-    def of(cls, record: ConnectionRecord) -> "ConnectionInfo":
+    def of(cls, record: ConnectionRecord, *, details: bool) -> "ConnectionInfo":
+        """The reply for one saved database. `details` (no default: each route must decide) adds
+        where it is and its login."""
         return cls(
             id=record.id,
             name=record.name,
-            host=record.host,
-            port=record.port,
-            dbname=record.dbname,
-            user=record.username,
+            host=record.host if details else None,
+            port=record.port if details else None,
+            dbname=record.dbname if details else None,
+            user=record.username if details else None,
             sslmode=record.sslmode,
             checked_at=record.checked_at,
             created_at=record.created_at,
@@ -129,15 +150,26 @@ Pipelines = Annotated[PipelineRegistry | None, Depends(get_pipelines)]
 
 
 def _check(spec: ConnectionSpec, password: SecretStr, *, allow_private: bool) -> None:
-    """Connect (SSRF guard, TLS) and refuse a login that can change anything."""
-    with connect_remote(spec, password, allow_private=allow_private) as conn:
-        check_read_only(conn)
+    """Connect (SSRF guard, TLS) and refuse a login that can change anything.
+
+    A server that stops answering during the check (QM-12), or drops the connection, is
+    "unreachable": a `RemoteDatabaseError`, so the refusal is audited like any other.
+    """
+    with connect_remote(
+        spec, password, allow_private=allow_private, statement_timeout_s=CHECK_TIMEOUT_SECONDS
+    ) as conn:
+        try:
+            check_read_only(conn)
+        except (DatabaseUnavailableError, psycopg.OperationalError) as exc:
+            raise RemoteUnreachableError(STOPPED_ANSWERING) from exc
 
 
 @router.get("", response_model=list[ConnectionInfo], responses=_ERRORS)
 def list_connections(user: CurrentUser, store: Connections) -> list[ConnectionInfo]:
-    """The workspace's own databases, by name. Passwords are never shown."""
-    return [ConnectionInfo.of(record) for record in store.list(user.workspace_id)]
+    """The workspace's own databases, by name. Passwords are never shown, and where each one is
+    (host, port, database, login) only to admins."""
+    details = user.role == "admin"
+    return [ConnectionInfo.of(record, details=details) for record in store.list(user.workspace_id)]
 
 
 @router.post(
@@ -172,7 +204,7 @@ def save_connection(
     _write(audit, user, "connection_saved", None, spec, started)
     # 5.10: onboard it at once (in the background) when the workspace has its own LLM key.
     start_if_possible(onboarder, llms, user, record.id, audit)
-    return ConnectionInfo.of(record)
+    return ConnectionInfo.of(record, details=True)  # an admin's route
 
 
 @router.post(
@@ -202,7 +234,7 @@ def test_connection(
     if pipelines is not None:
         pipelines.forget(connection_id)  # its tables may have changed: read them again
     _write(audit, user, "connection_tested", None, spec, started)
-    return ConnectionInfo.of(checked)
+    return ConnectionInfo.of(checked, details=True)  # an admin's route
 
 
 @router.delete(

@@ -1,0 +1,11 @@
+# The web image's build context (6.2): what `COPY . .` must not take. The Dockerfile installs its
+# own node_modules (npm ci, Linux binaries) and builds its own dist/.
+node_modules
+dist
+playwright-report
+test-results
+.env
+.env.*
+*.log
+.vite
+coverage

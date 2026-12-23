@@ -7,7 +7,7 @@ import { setSession } from '@/api/session'
 import type { SaveConnectionRequest } from '@/api/settings'
 import { apiError, CONNECTIONS_URL } from '@/mocks/handlers'
 import { server } from '@/mocks/server'
-import { mockSession } from '@/mocks/session'
+import { MOCK_ROLE_KEY, mockSession } from '@/mocks/session'
 import {
   CONNECTION_TRIGGERS as T,
   loadMockConnections,
@@ -245,12 +245,18 @@ describe('Settings → Databases', () => {
     expect(screen.queryByText(/run on your own LLM key/)).not.toBeInTheDocument()
   })
 
-  it('a viewer sees the list, but no form and no buttons', async () => {
+  it('a viewer sees the list, but no form, no buttons and not where it is', async () => {
     saveMockConnection(SALES)
+    localStorage.setItem(MOCK_ROLE_KEY, 'viewer') // the fake API answers as for a viewer
     setSession({ ...mockSession, user: { ...mockSession.user, role: 'viewer' } })
     await openTab()
 
-    expect(await screen.findByRole('listitem', { name: 'Sales' })).toBeVisible()
+    const row = await screen.findByRole('listitem', { name: 'Sales' })
+    expect(row).toBeVisible()
+    // Audit QM-08: no address and no login for the roles other than admin.
+    expect(within(row).queryByText('Where')).not.toBeInTheDocument()
+    expect(row).not.toHaveTextContent(/db\.example\.com|querymind_reader/)
+    expect(row).toHaveTextContent('Reachable and read-only')
     expect(screen.getByText(/Only an admin of this workspace can add/)).toBeVisible()
     expect(screen.queryByRole('form')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Test again|Delete/ })).not.toBeInTheDocument()

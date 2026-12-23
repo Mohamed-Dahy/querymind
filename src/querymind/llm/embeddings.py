@@ -17,7 +17,9 @@ care, but unit vectors make the stored numbers comparable and inner product usab
 import hashlib
 import math
 import re
+import threading
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from collections.abc import Sequence
 
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
@@ -53,6 +55,34 @@ class EmbeddingProvider(ABC):
         Raises:
             LLMProviderError: the provider could not be reached or refused the request.
         """
+
+
+class MemoEmbeddings(EmbeddingProvider):
+    """Remembers the last questions' vectors (9.2): the answer cache and schema retrieval both
+    embed the same question, and the second time costs nothing. Thread-safe; documents pass
+    through."""
+
+    def __init__(self, inner: EmbeddingProvider, *, size: int = 256) -> None:
+        self.name = inner.name
+        self._inner = inner
+        self._size = size
+        self._lock = threading.Lock()
+        self._vectors: OrderedDict[str, list[float]] = OrderedDict()
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return self._inner.embed_documents(texts)
+
+    def embed_query(self, text: str) -> list[float]:
+        with self._lock:
+            if (known := self._vectors.get(text)) is not None:
+                self._vectors.move_to_end(text)
+                return list(known)
+        vector = self._inner.embed_query(text)  # outside the lock: a network call
+        with self._lock:
+            self._vectors[text] = list(vector)
+            while len(self._vectors) > self._size:
+                self._vectors.popitem(last=False)
+        return vector
 
 
 def unit(vector: Sequence[float]) -> list[float]:

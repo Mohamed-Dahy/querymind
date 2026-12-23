@@ -23,7 +23,11 @@ walked scope by scope. A column of a CTE or a subquery that is a personal column
 is personal too, so `WITH x AS (SELECT contact_name AS n ...) SELECT n FROM x WHERE n LIKE 'A%'`
 is refused like the plain one. A query that can't be resolved this way is refused: fail closed.
 
-A query that reads no table with personal data skips all of this.
+A query that reads no table with personal data skips all of this, but its result columns are still
+worked out from the saved schema and compared with what Postgres returns (audit QM-04): a column
+added to the database since the schema was read (an email on `orders`, say) comes back from
+`SELECT *` as an extra column, and then every column is masked. A column the saved schema doesn't
+know, named in the SQL, is refused like any query that can't be checked.
 """
 
 import itertools
@@ -134,23 +138,35 @@ class MaskPlan:
     """What to mask in the result of one checked query.
 
     `columns` are the result's column names as the check saw them, so a result whose columns
-    don't match (a `*` expanded differently than Postgres did) is masked whole, never wrongly.
+    don't match (a `*` expanded differently than Postgres did, or a column added to the database
+    since its schema was read) is masked whole, never wrongly. No `columns` = nothing to check
+    (NO_MASK: a user whose personal data isn't masked). `mask_all`: the columns couldn't be
+    worked out, so every one is masked.
     """
 
     columns: tuple[str, ...] = ()
     masked: frozenset[int] = frozenset()  # positions in `columns`
+    mask_all: bool = False
 
     def apply(self, result: QueryResult) -> QueryResult:
         """The result with the masked columns' values replaced by MASK."""
-        if not self.masked:
+        everything = frozenset(range(len(result.columns)))
+        if self.mask_all:
+            positions = everything
+        elif not self.columns:
             return result
-        positions = self.masked
-        if not _same_columns(self.columns, result.columns):
+        elif not _same_columns(self.columns, result.columns):
+            # Audit QM-04: often a column added since the schema was read. Fail closed.
             logger.warning(
-                "masking every column: the result's columns aren't the checked ones",
+                "masking every column: the result's columns aren't the checked ones; if the "
+                "database changed, re-test its connection so its schema is read again",
                 extra={"checked": list(self.columns), "result": result.columns},
             )
-            positions = frozenset(range(len(result.columns)))
+            positions = everything
+        elif not self.masked:
+            return result
+        else:
+            positions = self.masked
         rows = [
             [MASK if i in positions and value is not None else value for i, value in enumerate(row)]
             for row in result.rows
@@ -193,7 +209,8 @@ class PiiGuard:
                 or it reads personal data in a way that can't be checked.
         """
         if not query.tables & self._tables:
-            return NO_MASK  # no personal data in reach: nothing to check or mask
+            # No personal column in reach: nothing to refuse, but check the result's columns.
+            return self._names_only(query.sql)
         outputs = self._outputs(query.sql)
         return MaskPlan(
             columns=tuple(name for name, _ in outputs),
@@ -209,6 +226,35 @@ class PiiGuard:
         except UnsafeSqlError:
             return False
         return True
+
+    def _names_only(self, sql: str) -> MaskPlan:
+        """Audit QM-04: the result columns of a query that reads no personal column, from the
+        saved schema, so `apply` can see a column the database added since.
+
+        A name the saved schema can't resolve (sqlglot's OptimizeError: an unknown or ambiguous
+        column) is refused: it may be one of those new columns, and a filter on it or an error
+        message quoting it would show its values. Postgres would refuse a misspelt one anyway.
+        Anything else sqlglot can't do is masked whole, not refused.
+        """
+        from sqlglot.errors import OptimizeError
+        from sqlglot.optimizer.qualify import qualify
+
+        try:
+            tree = sqlglot.parse_one(sql, read="postgres")
+            qualified = qualify(
+                tree, schema=self._schema, dialect="postgres", validate_qualify_columns=True
+            )
+        except OptimizeError as exc:
+            raise UnsafeSqlError(
+                f"A column isn't in the schema ({exc}). Use only the columns listed; if the "
+                "database has changed, an admin should re-test the connection."
+            ) from exc
+        except Exception:  # a third-party optimizer: whatever else it can't do, we mask
+            logger.warning("masking every column: can't work out the result's columns")
+            return MaskPlan(mask_all=True)
+        if not isinstance(qualified, exp.Query):
+            return MaskPlan(mask_all=True)
+        return MaskPlan(columns=tuple(select.alias_or_name for select in qualified.selects))
 
     def _outputs(self, sql: str) -> Outputs:
         from sqlglot.optimizer.qualify import qualify  # the optimizer is only needed here

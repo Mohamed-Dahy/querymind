@@ -28,6 +28,23 @@ _LLM_ENV_VARS = {
 }
 
 
+def _is_placeholder(secret: str) -> bool:
+    """An example value from .env.example: `change-me-admin`, `gsk_your_key_here`, …"""
+    value = secret.strip().lower()
+    return value.startswith("change-me") or value.endswith("_here")
+
+
+# Audit QM-10: the only SMTP hosts a password may be sent to without STARTTLS (this machine).
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+# Audit QM-01: the most bytes one query's rows may add up to. A 1,000-row answer is usually well
+# under 1 MB; 5 MB leaves room for wide tables and stops a query built to fill the API's memory.
+DEFAULT_MAX_RESULT_BYTES = 5_000_000
+# The most it may be set to. The eval harness uses it for its own SQL (gold answers, BIRD's
+# 50,000 rows): it is not the shared API process.
+MAX_RESULT_BYTES_CEILING = 100_000_000
+
+
 class Settings(BaseSettings):
     """Every setting QueryMind needs. Each field maps to an env var of the same name in CAPS."""
 
@@ -37,13 +54,19 @@ class Settings(BaseSettings):
         extra="ignore",  # .env may hold variables for other tools (e.g. Docker Compose)
     )
 
+    # --- Where this runs (audit QM-C1). prod: the API hides /docs, /redoc and /openapi.json,
+    # and any secret still holding an example value from .env.example stops the start.
+    app_env: Literal["dev", "prod"] = "dev"
+
     # --- Database ---
     postgres_host: str
     postgres_port: int = Field(gt=0, le=65535)
     postgres_db: str
-    # Superuser: setup and seeding only. The agent must never connect with it.
-    postgres_admin_user: str
-    postgres_admin_password: SecretStr
+    # Superuser: the setup and seed scripts only (data/, scripts/build_index.py). Optional (audit
+    # QM-09): the API and the scheduler never need it, so a server doesn't have to hold it. Both
+    # or neither; empty = not set (the production compose blanks them for the API).
+    postgres_admin_user: str | None = None
+    postgres_admin_password: SecretStr | None = None
     # Read-only role the agent connects with.
     analyst_ro_user: str
     analyst_ro_password: SecretStr
@@ -73,11 +96,16 @@ class Settings(BaseSettings):
     # secrets store can't be used; scripts and evals don't need it.
     secrets_key: Annotated[list[SecretStr], NoDecode] | None = None
 
-    # --- Rate limits (5.6), per process. Questions cost LLM calls on our key until BYOK (5.8). ---
+    # --- Rate limits (5.6), per process. Questions on the demo key cost LLM calls on our key. ---
     rate_questions_per_minute: int = Field(default=10, ge=1)  # per user
     rate_questions_per_day: int = Field(default=200, ge=1)  # per user
-    rate_questions_total_per_day: int = Field(default=1000, ge=1)  # everyone together
+    rate_questions_total_per_day: int = Field(default=1000, ge=1)  # all, on the demo key only
     rate_reruns_per_minute: int = Field(default=30, ge=1)  # per user
+    # Questions running at the same time (audit QM-13). Each holds one of the API's 40 worker
+    # threads while it waits on the LLM or the database; the total leaves the rest for logins,
+    # the health check and every other request.
+    rate_questions_at_once_per_user: int = Field(default=3, ge=1)
+    rate_questions_at_once_total: int = Field(default=24, ge=1)
     rate_logins_per_ip_per_minute: int = Field(default=10, ge=1)
     rate_logins_per_email_per_minute: int = Field(default=5, ge=1)
     rate_signups_per_ip_per_hour: int = Field(default=5, ge=1)
@@ -93,9 +121,35 @@ class Settings(BaseSettings):
     # Development and tests only: lets a saved connection point at a private address (the Docker
     # database on 127.0.0.1) and skip TLS. Never on a shared server: it turns off the SSRF guard.
     allow_private_databases: bool = False
+    # Alerts and scheduled reports (8.1): the API's loop wakes this often and runs what is due.
+    # Off: watches are kept but don't run (e.g. a second API copy you want to keep quiet).
+    scheduler_enabled: bool = True
+    scheduler_interval_seconds: int = Field(default=60, ge=5, le=3600)
+    # Email (8.3): alerts and reports by email, and the link that checks an address. No SMTP_HOST:
+    # email is off (the inbox still works). The password is a secret like the others.
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from: str = "QueryMind <alerts@localhost>"
+    # Encrypt the connection (port 587) and check the server's certificate. False only for a test
+    # server on this machine: with a password, anything else is refused (it would go unencrypted).
+    smtp_starttls: bool = True
+    # Where the web app is, for links in emails (the check link, "Open Alerts").
+    app_base_url: str = "http://localhost:5173"
     # Onboarding (5.10): at most this many tables are described per run, one LLM call each on the
     # workspace's own key. Tables beyond it still work, without a description.
     onboarding_max_tables: int = Field(default=100, ge=1, le=1000)
+
+    # --- Tracing (9.1): Langfuse Cloud; off unless both keys are set (CI, tests, laptops) ---
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    # The region is a choice: EU (this default) or https://us.cloud.langfuse.com. Demo questions
+    # are sent there; own-key runs send only numbers (llm/tracing.py).
+    langfuse_host: str = "https://cloud.langfuse.com"
+    # Only to link each answer to its trace (Settings → Project in Langfuse); None = no link.
+    langfuse_project_id: str | None = None
+    langfuse_environment: str = Field(default="development", pattern=r"^[a-z0-9-_]{1,40}$")
 
     # --- LLM (Bedrock is added in Phase 6) ---
     llm_provider: Literal["groq", "gemini"]
@@ -105,14 +159,40 @@ class Settings(BaseSettings):
     # Each provider has its own key + model; only the active provider's pair is required.
     groq_api_key: SecretStr | None = None
     groq_model: str | None = None
+    # 9.3: a cheaper model of the same provider (and key) for easy questions and the light steps
+    # (agent/router.py), e.g. openai/gpt-oss-20b on Groq. Unset = no routing. Our key only.
+    router_small_model: str | None = None
     google_api_key: SecretStr | None = None
     gemini_model: str | None = None
 
     # --- Query limits ---
     query_timeout_seconds: int = Field(default=10, gt=0, le=300)
     max_rows: int = Field(default=1000, gt=0, le=100_000)
+    # Audit QM-01: rows are added up on the database (their text form) and the query is stopped
+    # before the row that would go past this many bytes is sent (db/executor.py).
+    max_result_bytes: int = Field(
+        default=DEFAULT_MAX_RESULT_BYTES, ge=10_000, le=MAX_RESULT_BYTES_CEILING
+    )
     # How many SQL queries the agent may try per question: the first + repairs after an error.
     max_sql_attempts: int = Field(default=3, ge=1, le=5)
+    # 9.4: the planner's estimate (EXPLAIN, in its own units) is checked before each query runs.
+    # Above `query_cost_warn` the answer says it may be slow; above `query_cost_max` the query is
+    # refused and repaired. Users' own databases only warn (agent/registry.py: their units differ).
+    # Northwind's answers cost under 1,000. A cross join of 3 big tables counted in full lands near
+    # the refusal line (parallel plans estimate lower); 4 are far above it.
+    query_cost_check: bool = True
+    query_cost_warn: float = Field(default=100_000, gt=0)
+    query_cost_max: float | None = Field(default=10_000_000, gt=0)
+
+    # --- Answer cache (9.2): a question asked before reuses its checked SQL (cache/) ---
+    answer_cache: bool = True
+    # How alike two questions' embeddings must be (cosine, 1 = the same) to share SQL; the
+    # literal guard still checks names and numbers. Tuned with `evals.cache`.
+    cache_similarity: float = Field(default=0.95, gt=0, le=1)
+    cache_ttl_days: int = Field(default=30, ge=1, le=365)
+    # Per database and schema (audit QM-19): a lookup compares the question with every entry of its
+    # scope, so this bounds its work; the least recently used are dropped first.
+    cache_max_entries: int = Field(default=2000, ge=1, le=100_000)
 
     # --- Semantic layer (3.1, 3.2) ---
     # Business definitions shown to the LLM (metrics, synonyms, joins), one file per part of the
@@ -156,6 +236,13 @@ class Settings(BaseSettings):
         """`JWT_SECRET=` (as in .env.example) means not set: scripts still run, the API won't."""
         return None if isinstance(value, str) and not value.strip() else value
 
+    @field_validator("postgres_admin_user", "postgres_admin_password", mode="before")
+    @classmethod
+    def _empty_admin_is_unset(cls, value: object) -> object:
+        """`POSTGRES_ADMIN_PASSWORD=` means not set. Docker Compose can't remove a variable that
+        `env_file` brings, only override it with an empty value (docker-compose.prod.yml)."""
+        return None if isinstance(value, str) and not value.strip() else value
+
     @field_validator("secrets_key", mode="before")
     @classmethod
     def _secret_keys_list(cls, value: object) -> object:
@@ -190,10 +277,49 @@ class Settings(BaseSettings):
         """Both or neither, never a role the agent or the setup scripts use; a pool that fits."""
         if (self.app_db_user is None) != (self.app_db_password is None):
             raise ValueError("APP_DB_USER and APP_DB_PASSWORD must be set together")
-        if self.app_db_user in (self.analyst_ro_user, self.postgres_admin_user):
+        if (self.postgres_admin_user is None) != (self.postgres_admin_password is None):
+            raise ValueError("POSTGRES_ADMIN_USER and POSTGRES_ADMIN_PASSWORD must be set together")
+        # Only the roles that are set: two unset ones (None) aren't "the same role".
+        taken = {role for role in (self.analyst_ro_user, self.postgres_admin_user) if role}
+        if self.app_db_user is not None and self.app_db_user in taken:
             raise ValueError("APP_DB_USER must be a role of its own, not the agent's or admin's")
         if self.app_pool_min_size > self.app_pool_max_size:
             raise ValueError("APP_POOL_MIN_SIZE can't be larger than APP_POOL_MAX_SIZE")
+        return self
+
+    @model_validator(mode="after")
+    def _no_example_secrets_in_prod(self) -> Self:
+        """Audit QM-C1: in prod, refuse the placeholders of .env.example (`change-me…`,
+        `…_your_key_here`), so a copied example can't go live. Every secret is checked, also ones
+        added later; the message names the variables, never a value."""
+        if self.app_env != "prod":
+            return self
+        found = [
+            name.upper()
+            for name, value in self
+            if isinstance(value, SecretStr) and _is_placeholder(value.get_secret_value())
+        ]
+        if found:
+            raise ValueError(
+                f"APP_ENV=prod refuses the example values of {', '.join(found)} "
+                "(from .env.example): set real ones"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _smtp_password_is_never_sent_unencrypted(self) -> Self:
+        """Audit QM-10: SMTP_STARTTLS=false with a password sends it in clear text. Only allowed to
+        a server on this machine (a local test server), where nothing crosses a network."""
+        if (
+            self.smtp_host is not None
+            and self.smtp_password is not None
+            and not self.smtp_starttls
+            and self.smtp_host.strip().lower() not in _LOCAL_HOSTS
+        ):
+            raise ValueError(
+                "SMTP_STARTTLS=false would send SMTP_PASSWORD unencrypted to "
+                f"{self.smtp_host}: turn STARTTLS on (allowed off only for localhost)"
+            )
         return self
 
     @model_validator(mode="after")
@@ -237,7 +363,17 @@ class Settings(BaseSettings):
         return self._conninfo(self.analyst_ro_user, self.analyst_ro_password)
 
     def admin_conninfo(self) -> str:
-        """Connection string for the admin role. Setup scripts only."""
+        """Connection string for the admin role. Setup and seed scripts only.
+
+        Raises:
+            ConfigError: POSTGRES_ADMIN_USER / POSTGRES_ADMIN_PASSWORD aren't set (the API runs
+                without them, audit QM-09; the scripts that create roles and tables need them).
+        """
+        if self.postgres_admin_user is None or self.postgres_admin_password is None:
+            raise ConfigError(
+                "POSTGRES_ADMIN_USER and POSTGRES_ADMIN_PASSWORD are not set: the setup and seed "
+                "scripts need the database's admin role (.env.example). The API doesn't."
+            )
         return self._conninfo(self.postgres_admin_user, self.postgres_admin_password)
 
     def require_logins(self) -> SecretStr:
@@ -264,6 +400,11 @@ class Settings(BaseSettings):
         if not self.secrets_key:
             raise ConfigError("SECRETS_KEY is not set: the secrets store needs it (.env.example)")
         return self.secrets_key
+
+    @property
+    def email_enabled(self) -> bool:
+        """Whether email is sent (8.3): only with an SMTP server configured."""
+        return self.smtp_host is not None
 
     @property
     def history_enabled(self) -> bool:
