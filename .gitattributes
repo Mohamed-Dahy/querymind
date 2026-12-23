@@ -1,0 +1,15 @@
+# Line endings (audit QM-33). Git stores every text file with LF, as the repository already does.
+# On checkout, a Windows clone with core.autocrlf=true gets CRLF, except for the files below.
+* text=auto
+
+# Shell scripts: Linux bash (CI, WSL, a container) reads a CR at a line end as part of the line
+# (`set: pipefail\r: invalid option name`). Git Bash happens to tolerate it, but a Windows clone run
+# from WSL doesn't. So these are LF on every machine.
+*.sh text eol=lf
+
+# The web UI: Prettier wants LF (its default endOfLine). On a fresh Windows clone every web file
+# came out CRLF, and `npm run format:check` and the pre-commit format hook failed on them.
+web/** text eol=lf
+
+# Binary: never converted.
+*.png binary
