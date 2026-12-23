@@ -59,9 +59,12 @@ on:
       - ".github/workflows/evals.yml"
   workflow_dispatch: # a "Run workflow" button on the Actions tab, for a manual run
 
+# One gate at a time, across all branches: they share one free-tier Google key, and two index builds
+# in the same minute went over its 100 embeddings a minute (2026-12-23: a PR's run and the push to
+# main after its merge). A newer run waits instead of cancelling, so both finish.
 concurrency:
-  group: evals-${{ github.ref }}
-  cancel-in-progress: true
+  group: evals
+  cancel-in-progress: false
 
 permissions:
   contents: read

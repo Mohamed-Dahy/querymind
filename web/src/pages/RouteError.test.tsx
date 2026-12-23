@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -43,7 +43,8 @@ describe('RouteError', () => {
     const heading = await screen.findByRole('heading', {
       name: 'Something went wrong on this page',
     })
-    expect(heading).toHaveFocus()
+    // Focus moves in an effect, just after the heading appears: wait for it (it raced in CI).
+    await waitFor(() => expect(heading).toHaveFocus())
     expect(screen.getByRole('navigation', { name: 'Main' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Back to the canvas' })).toHaveAttribute('href', '/')
   })
