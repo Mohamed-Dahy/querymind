@@ -1,16 +1,30 @@
 # Evals in CI (Phase 4.7): 12 fixed golden questions through the real agent and a real LLM.
 # Fails when more than one question that passed in evals/ci_baseline.json fails now.
 #
-# Only on changes that can move accuracy (it spends free-tier LLM quota: ~45K Groq tokens a run).
+# Only on changes to what it runs (it spends free-tier LLM quota: ~45K Groq tokens a run).
 # Forked PRs and Dependabot's runs don't get the secrets, so the job is skipped there instead of failing.
 name: Evals
 
 on:
   pull_request:
+    # Everything the job runs (audit QM-32): the gate, the eval runs it starts, the seeds and the
+    # index build, with all the code they import. tests/unit/test_evals_workflow.py fails if a file
+    # they import is missing here, or if the two lists (pull_request, push) differ.
     paths:
+      - "src/querymind/__init__.py"
+      - "src/querymind/config.py"
       - "src/querymind/agent/**"
+      - "src/querymind/cache/**"
+      - "src/querymind/db/**"
+      - "src/querymind/insights/**"
+      - "src/querymind/llm/**"
+      - "src/querymind/safety/**"
       - "src/querymind/semantic/**"
       - "semantic_layer/**"
+      - "data/seed_northwind.py"
+      - "data/seed_chinook.py"
+      - "scripts/build_index.py"
+      - "uv.lock" # library versions (LangGraph, sqlglot, the LLM SDKs)
       - "evals/**"
       # The evals page's numbers: they can't change what the gate measures.
       - "!evals/snapshot.json"
@@ -19,10 +33,24 @@ on:
       - ".github/workflows/evals.yml"
   push:
     branches: [main]
+    # Everything the job runs (audit QM-32): the gate, the eval runs it starts, the seeds and the
+    # index build, with all the code they import. tests/unit/test_evals_workflow.py fails if a file
+    # they import is missing here, or if the two lists (pull_request, push) differ.
     paths:
+      - "src/querymind/__init__.py"
+      - "src/querymind/config.py"
       - "src/querymind/agent/**"
+      - "src/querymind/cache/**"
+      - "src/querymind/db/**"
+      - "src/querymind/insights/**"
+      - "src/querymind/llm/**"
+      - "src/querymind/safety/**"
       - "src/querymind/semantic/**"
       - "semantic_layer/**"
+      - "data/seed_northwind.py"
+      - "data/seed_chinook.py"
+      - "scripts/build_index.py"
+      - "uv.lock" # library versions (LangGraph, sqlglot, the LLM SDKs)
       - "evals/**"
       # The evals page's numbers: they can't change what the gate measures.
       - "!evals/snapshot.json"
