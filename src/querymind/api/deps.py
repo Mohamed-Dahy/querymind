@@ -204,9 +204,15 @@ def get_limits(request: Request) -> RateLimits | None:
 
 
 def client_ip(request: Request) -> str:
-    """The caller's address, for per-IP limits. The socket's peer: in dev that's the Vite proxy
-    (127.0.0.1) for everyone. Behind a load balancer (Phase 6) this must read X-Forwarded-For, but
-    only as set by our own proxy: a client can write any value there."""
+    """The caller's address, for per-IP limits: `request.client`. In dev that's the Vite proxy
+    (127.0.0.1), the same for everyone.
+
+    Behind nginx (the prod image) it is already the real client: uvicorn's `--proxy-headers` puts
+    the address from X-Forwarded-For there, but only for a request from an address in
+    FORWARDED_ALLOW_IPS. A client can write any value in that header, so only our own proxy is
+    believed, and nginx sets it to the address it saw (never appends to what came in). With a load
+    balancer in front of nginx, nginx must first take the client from it (`set_real_ip_from`, on
+    the Phase 6 deploy checklist), or every caller shares the balancer's address (audit QM-36)."""
     return request.client.host if request.client else "unknown"
 
 

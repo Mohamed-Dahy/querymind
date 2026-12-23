@@ -78,6 +78,10 @@ services:
       # which is only our containers (the API has no published port). nginx sets that header to
       # the real client, never appends to it (web/nginx/default.conf.template).
       FORWARDED_ALLOW_IPS: "*"
+      # Audit QM-35: where people open the app, for the links in emails (the email check, "Open
+      # Alerts"). Not APP_BASE_URL from .env: that one is the dev server's (:5173). By default this
+      # stack's own address; PUBLIC_URL in .env changes it (a real domain, later).
+      APP_BASE_URL: ${PUBLIC_URL:-http://localhost:${WEB_PORT:-8080}}
       # Audit QM-09: the API never needs the database's superuser, so it doesn't get it (only db
       # and setup do). Compose can't drop a variable env_file brings, so it is blanked here, and
       # config.py reads empty as not set. Anyone who breaks into the API process finds no admin

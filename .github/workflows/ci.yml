@@ -248,6 +248,12 @@ jobs:
           docker compose -f docker-compose.prod.yml exec -T api
           sh -c 'test -z "${POSTGRES_ADMIN_USER:-}" && test -z "${POSTGRES_ADMIN_PASSWORD:-}"'
 
+      # Audit QM-35: links in emails point at this stack's web app, not the dev server (:5173).
+      - name: Email links point at the web app
+        run: >-
+          docker compose -f docker-compose.prod.yml exec -T api
+          sh -c 'test "$APP_BASE_URL" = "http://localhost:8080"'
+
       - name: Show the containers' logs (failed runs only)
         if: failure()
         run: docker compose -f docker-compose.prod.yml logs --no-color
