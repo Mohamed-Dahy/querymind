@@ -1,0 +1,66 @@
+# Security (audit QM-31): are any of our dependencies, at the versions we lock, named in a published
+# security advisory? `npm audit` asks npm's advisory database about web/package-lock.json, and
+# pip-audit asks PyPI's about uv.lock. Only package names and versions are sent: no code, no secrets.
+#
+# Red only for what reaches users: a high or critical advisory in a package the built app ships
+# (the API image's `uv sync --no-dev`, the web bundle's `dependencies`). Dev and eval tools are listed
+# in the log but don't fail the run. Runs weekly too, because new advisories appear without any
+# change of ours. Dependabot (dependabot.yml) then brings the fix.
+name: Security
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC, on main only (GitHub runs schedules on the default branch)
+  workflow_dispatch: # a "Run workflow" button on the Actions tab
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Known vulnerabilities (npm audit, pip-audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Pinned: a new pip-audit release changes nothing here until someone updates this line.
+      PIP_AUDIT: pip-audit==2.10.1
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Set up Node (the version in web/.nvmrc)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+
+      # The lists of exact versions to check, from the lock file, without installing anything.
+      # shipped = what the API image installs; all = also the dev and eval groups.
+      - name: List the Python packages (from uv.lock)
+        run: |
+          uv export --locked --no-dev --no-emit-project --format requirements-txt --quiet -o shipped.txt
+          uv export --locked --all-groups --no-emit-project --format requirements-txt --quiet -o all.txt
+
+      # `|| true`: these two only report. The run's result comes from the two steps after them.
+      - name: Web, every package (report only)
+        working-directory: web
+        run: npm audit || true
+
+      - name: Python, every group (report only)
+        run: uvx "$PIP_AUDIT" -r all.txt --disable-pip --no-deps --progress-spinner off || true
+
+      # --omit=dev: only `dependencies`, what the built app ships.
+      - name: Web, shipped packages (fails on high or critical)
+        working-directory: web
+        run: npm audit --omit=dev --audit-level=high
+
+      # --disable-pip --no-deps: check the locked list as it is, without pip resolving it again.
+      - name: Python, shipped packages (fails on any known vulnerability)
+        run: uvx "$PIP_AUDIT" -r shipped.txt --disable-pip --no-deps --progress-spinner off
