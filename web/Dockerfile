@@ -19,7 +19,7 @@ COPY . .
 RUN npm run build
 
 # nginx's official image that runs as the `nginx` user and listens on 8080.
-FROM nginxinc/nginx-unprivileged:1.28-alpine AS runtime
+FROM nginxinc/nginx-unprivileged:1.31-alpine AS runtime
 # The site's config as a template: the image's start script fills in ${API_UPSTREAM}.
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 COPY nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf

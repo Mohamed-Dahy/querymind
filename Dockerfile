@@ -10,7 +10,7 @@
 # variables only (config.py also reads a .env, but there is none in here).
 
 # uv's own image, pinned to the version the lock file was made with: only its binary is used.
-FROM ghcr.io/astral-sh/uv:0.11.12 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
 FROM python:3.12-slim-bookworm AS build
 COPY --from=uv /uv /usr/local/bin/uv
