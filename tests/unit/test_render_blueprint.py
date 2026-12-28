@@ -96,7 +96,8 @@ def test_the_demo_runs_on_gemini_flash_lite(render_settings: Settings) -> None:
 
 def test_the_caps_are_set_and_fit_a_board(render_settings: Settings) -> None:
     s = render_settings
-    assert s.rate_questions_total_per_day == 100  # not the default 1000
+    # Flash-Lite's free 500 requests a day, 4 LLM calls a question at most (default: 1000).
+    assert s.rate_questions_total_per_day * 4 <= 500
     assert s.rate_questions_per_day <= s.rate_questions_total_per_day
     # A board: its plan and its questions, one after another, within about a minute.
     assert s.rate_questions_per_minute >= MAX_QUESTIONS + 1
