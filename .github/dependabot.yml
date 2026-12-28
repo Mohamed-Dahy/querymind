@@ -21,6 +21,10 @@ updates:
     groups:
       python:
         update-types: [minor, patch]
+        # sqlglot always gets its own PR: the SQL validator (safety/, CLAUDE.md §8) decides on its
+        # parse trees, and a minor release can change them (30.23 -> 30.40 renamed make_date and
+        # started reading `TABLE x` as SELECT). Read its validator tests before merging.
+        exclude-patterns: [sqlglot]
     commit-message:
       prefix: chore
       include: scope
@@ -35,6 +39,12 @@ updates:
     groups:
       web:
         update-types: [minor, patch]
+    ignore:
+      # TypeScript 7 (the native compiler) has no JS compiler API for openapi-typescript, which
+      # `npm run gen:api` runs (CI's API drift check failed on 7.0.2, PR #13). Lift this once
+      # openapi-typescript supports 7.
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
     commit-message:
       prefix: chore
       include: scope
