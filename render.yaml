@@ -1,0 +1,77 @@
+# Render Blueprint (6.7, ADR 033): the live demo, described as code. Render reads this file from the
+# repo when you create the service from it (Dashboard → New → Blueprint), and keeps the service in
+# step with it on every push to main.
+#
+#   browser ─► Render (HTTPS, <name>.onrender.com) ─► nginx :8080 ─► uvicorn 127.0.0.1:8000 ─► Neon
+#              one container: deploy/render.Dockerfile, run by deploy/render-start.sh
+#
+# Secrets are `sync: false`: Render asks for them once in the Dashboard; they are never in this
+# file or the repo. Their values are the ones in your local .env.neon (6.3), except
+# POSTGRES_ADMIN_*: the API never gets the database owner (audit QM-09).
+services:
+  - type: web
+    name: querymind
+    runtime: docker
+    plan: free  # 512 MB, 0.1 CPU; sleeps after 15 minutes without traffic (about a minute to wake)
+    region: frankfurt  # next to the Neon database (AWS eu-central-1); can't be changed later
+    branch: main
+    dockerContext: .
+    dockerfilePath: ./deploy/render.Dockerfile
+    # Through nginx to the API: green only when both answer. Touches neither the database nor
+    # the LLM, so Render's checks never cost a question.
+    healthCheckPath: /api/health
+    # 6.4: deploy main only after its CI checks have passed (not on every push).
+    autoDeployTrigger: checksPass
+    # At a deploy or a sleep: open requests finish, then the app waits for a running watch
+    # before closing its pool (audit QM-14). Same as docker-compose.prod.yml's 90 s.
+    maxShutdownDelaySeconds: 90
+    envVars:
+      # nginx listens on 8080 (web/nginx/default.conf.template); Render's default would be 10000.
+      - key: PORT
+        value: "8080"
+      # Audit QM-C1: no /docs or /openapi.json, and example secrets stop the start.
+      - key: APP_ENV
+        value: prod
+      - key: ALLOW_PRIVATE_DATABASES
+        value: "false"
+      - key: EVALS_SNAPSHOT_PATH
+        value: evals/snapshot.json
+      - key: SEMANTIC_LAYER_PATHS
+        value: semantic_layer/northwind.yaml,semantic_layer/chinook.yaml
+
+      # --- Neon (6.3): the direct endpoint (no -pooler), the certificate checked ---
+      - key: POSTGRES_HOST
+        sync: false
+      - key: POSTGRES_PORT
+        value: "5432"
+      - key: POSTGRES_DB
+        value: neondb
+      - key: POSTGRES_SSLMODE
+        value: verify-full
+      - key: ANALYST_RO_USER
+        value: analyst_ro
+      - key: ANALYST_RO_PASSWORD
+        sync: false
+      - key: APP_DB_USER
+        value: qm_app
+      - key: APP_DB_PASSWORD
+        sync: false
+
+      # --- Logins and saved secrets (also kept by Mohamed, off Render: a backup needs SECRETS_KEY) ---
+      - key: JWT_SECRET
+        sync: false
+      - key: SECRETS_KEY
+        sync: false
+      # Where people open the app, for links in emails (email is off on Render's free plan, which
+      # blocks SMTP): https://<name>.onrender.com, known once the service exists.
+      - key: APP_BASE_URL
+        sync: false
+
+      # --- The demo's LLM: the provider, models and the caps on our free keys come in 6.5 ---
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false
+
+      # --- The visitor's real IP (deploy/render-start.sh): set in 6.8, once the first deploy shows
+      # which header Render sends and from which addresses. Unset = one shared per-IP limit. ---

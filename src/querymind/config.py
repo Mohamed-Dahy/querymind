@@ -62,6 +62,11 @@ class Settings(BaseSettings):
     postgres_host: str
     postgres_port: int = Field(gt=0, le=65535)
     postgres_db: str
+    # TLS to our own database (6.7, ADR 033). Not set: libpq's default (prefer, or PGSSLMODE),
+    # right for the local Docker database. A hosted one (Neon) wants verify-full: encrypted AND
+    # the server's certificate checked against the trusted CAs, so nobody in between can pose as
+    # it. Only our own connections: users' saved databases choose their own (db/remote.py).
+    postgres_sslmode: Literal["disable", "prefer", "require", "verify-full"] | None = None
     # Superuser: the setup and seed scripts only (data/, scripts/build_index.py). Optional (audit
     # QM-09): the API and the scheduler never need it, so a server doesn't have to hold it. Both
     # or neither; empty = not set (the production compose blanks them for the API).
@@ -419,6 +424,13 @@ class Settings(BaseSettings):
 
     def _conninfo(self, user: str, password: SecretStr) -> str:
         # make_conninfo quotes each value correctly, even passwords with spaces or quotes.
+        tls: dict[str, str] = {}
+        if self.postgres_sslmode is not None:
+            tls["sslmode"] = self.postgres_sslmode
+        if self.postgres_sslmode == "verify-full":
+            # The operating system's trusted CAs (libpq 16+), as db/remote.py does. psycopg's own
+            # libpq finds them through SSL_CERT_FILE, which the API images set.
+            tls["sslrootcert"] = "system"
         return make_conninfo(
             host=self.postgres_host,
             port=self.postgres_port,
@@ -426,6 +438,7 @@ class Settings(BaseSettings):
             user=user,
             password=password.get_secret_value(),
             connect_timeout=10,
+            **tls,
         )
 
 

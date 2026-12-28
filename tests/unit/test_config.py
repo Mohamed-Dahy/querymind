@@ -148,6 +148,47 @@ def test_conninfo_uses_the_right_role(valid_env: pytest.MonkeyPatch) -> None:
     assert "dbname=northwind" in readonly
 
 
+# --- TLS to our own database (6.7, ADR 033) ------------------------------------------------------
+
+
+def test_without_postgres_sslmode_libpq_decides(valid_env: pytest.MonkeyPatch) -> None:
+    # The local Docker database: no sslmode in the string, so libpq's default (or PGSSLMODE) holds.
+    settings = load_settings(env_file=None)
+    assert settings.postgres_sslmode is None
+    for conninfo in (settings.readonly_conninfo(), settings.admin_conninfo()):
+        assert "sslmode" not in conninfo
+        assert "sslrootcert" not in conninfo
+
+
+def test_verify_full_checks_the_certificate_on_every_role(valid_env: pytest.MonkeyPatch) -> None:
+    valid_env.setenv("POSTGRES_SSLMODE", "verify-full")
+    valid_env.setenv("APP_DB_USER", "qm_app")
+    valid_env.setenv("APP_DB_PASSWORD", "app-secret")
+    settings = load_settings(env_file=None)
+    for conninfo in (
+        settings.readonly_conninfo(),
+        settings.admin_conninfo(),
+        settings.app_conninfo(),
+    ):
+        assert "sslmode=verify-full" in conninfo
+        assert "sslrootcert=system" in conninfo  # the trusted CAs, not "any certificate"
+
+
+def test_require_encrypts_without_a_ca(valid_env: pytest.MonkeyPatch) -> None:
+    # The laptop's setup runs against Neon (6.3): encrypted, no CA bundle needed there.
+    valid_env.setenv("POSTGRES_SSLMODE", "require")
+    conninfo = load_settings(env_file=None).readonly_conninfo()
+    assert "sslmode=require" in conninfo
+    assert "sslrootcert" not in conninfo
+
+
+def test_an_unknown_sslmode_fails_with_its_name(valid_env: pytest.MonkeyPatch) -> None:
+    # A typo must stop the start, not fall back quietly to an unencrypted connection.
+    valid_env.setenv("POSTGRES_SSLMODE", "verify_full")
+    with pytest.raises(ConfigError, match="POSTGRES_SSLMODE"):
+        load_settings(env_file=None)
+
+
 # --- The admin role is for the setup scripts only (audit QM-09) --------------------------------
 
 

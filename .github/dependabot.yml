@@ -52,9 +52,10 @@ updates:
     commit-message:
       prefix: ci
 
-  # The base images of the two Dockerfiles (the API at /, the web at /web).
+  # The base images of the Dockerfiles: the API at /, the web at /web, the Render image at /deploy
+  # (render.Dockerfile, 6.7). Their FROM lines are pinned by tag + digest: Dependabot moves both.
   - package-ecosystem: docker
-    directories: [/, /web]
+    directories: [/, /web, /deploy]
     schedule:
       interval: weekly
     cooldown:
