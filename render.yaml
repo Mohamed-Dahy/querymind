@@ -89,10 +89,11 @@ services:
       # --- Caps on the demo key (5.6). A question is 2 LLM calls, up to 4 with repairs; one
       # embedding, cached. In memory: a restart (each deploy, each wake after 15 idle minutes)
       # starts the counts again, so the free quota's own 429 is the real ceiling. ---
-      # Everyone together: 100 questions = 400 calls at most. Resize to the project's
-      # requests-per-day ÷ 4 once AI Studio shows them.
+      # Everyone together: the free tier gives Flash-Lite 15 requests a minute and 500 a day (and
+      # embeddings 100 a minute, 1,000 a day; AI Studio, 2026-12-29). 120 questions = 480 calls at
+      # most, so the quota's own 429 comes only when every question needs all its repairs.
       - key: RATE_QUESTIONS_TOTAL_PER_DAY
-        value: "100"
+        value: "120"
       # Per person: half the total (room for the recording's retakes, and someone else still
       # gets an answer).
       - key: RATE_QUESTIONS_PER_DAY
