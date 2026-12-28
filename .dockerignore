@@ -1,6 +1,8 @@
-# The API image's build context (6.2). An allow-list: everything is left out, then only what
-# the Dockerfile copies is let back in. So a new file (a .env copy, notes, a dataset) can never
-# slip into the image by accident. The web image has its own, in web/.dockerignore.
+# The build context of the repo-root images: the API (Dockerfile, 6.2) and Render's (deploy/
+# render.Dockerfile, 6.7). An allow-list: everything is left out, then only what the Dockerfiles
+# copy is let back in. So a new file (a .env copy, notes, a dataset) can never slip into an image
+# by accident. Each Dockerfile still copies only what it names. The web image (built from web/)
+# has its own, in web/.dockerignore.
 **
 
 !pyproject.toml
@@ -13,6 +15,23 @@
 !data/setup_app_db.py
 !scripts/build_index.py
 
+# The Render image: the web app's sources (it builds them, as web/Dockerfile) and its nginx and
+# start files.
+!web/
+!deploy/nginx.conf
+!deploy/nginx-hsts.conf
+!deploy/render-start.sh
+
 # Even inside the folders let back in:
 **/__pycache__
 **/*.py[cod]
+# web/ as web/.dockerignore: the image installs and builds its own; never a local .env.
+web/node_modules
+web/dist
+web/playwright-report
+web/test-results
+web/coverage
+web/.vite
+web/*.log
+**/.env
+**/.env.*

@@ -362,7 +362,7 @@ http://localhost:8080:
 
 ```bash
 docker compose -f docker-compose.prod.yml up --build -d --wait   # build, start, wait until healthy
-bash scripts/prod_smoke.sh                                       # 33 checks through nginx (Git Bash on Windows)
+bash scripts/prod_smoke.sh                                       # 34 checks through nginx (Git Bash on Windows)
 docker compose -f docker-compose.prod.yml logs -f api            # the API's logs (JSON)
 docker compose -f docker-compose.prod.yml down                   # stop (add -v to delete its data too)
 ```

@@ -1,0 +1,40 @@
+# CI only (6.7, ADR 033): the Render image, run at Render's free size against the prod stack's
+# already-seeded database, so it is tested on every push before Render ever builds it.
+#
+#   docker compose -f docker-compose.prod.yml -f deploy/compose.render-test.yml up -d --wait render
+#   EXPECT_HSTS=1 bash scripts/prod_smoke.sh http://127.0.0.1:8081
+#
+# Layered on docker-compose.prod.yml (paths are relative to the repo root, that file's folder):
+# it adds one service and changes nothing else. Values come from the same .env, plus what Render
+# sets in render.yaml.
+services:
+  render:
+    image: querymind-render:local
+    build:
+      context: .
+      dockerfile: deploy/render.Dockerfile
+    env_file: .env
+    environment:
+      APP_ENV: prod
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      ALLOW_PRIVATE_DATABASES: "false"
+      EVALS_SNAPSHOT_PATH: evals/snapshot.json
+      SEMANTIC_LAYER_PATHS: semantic_layer/northwind.yaml,semantic_layer/chinook.yaml
+      APP_BASE_URL: http://localhost:8081
+      # As on Render: no database owner in the API (audit QM-09).
+      POSTGRES_ADMIN_USER: ""
+      POSTGRES_ADMIN_PASSWORD: ""
+      # The client-IP rule, tested with a made-up header (CI checks the logs): believed only from
+      # private addresses, which is where Docker's port forwarding comes from here.
+      REAL_IP_HEADER: X-Test-Client-IP
+      REAL_IP_FROM: "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+    ports:
+      - "127.0.0.1:8081:8080"
+    # Render's free instance: 512 MB and no swap (memswap_limit = mem_limit), so an out-of-memory kill
+    # shows up here before Render. mem_limit alone would let Docker add as much swap again.
+    mem_limit: 512m
+    memswap_limit: 512m
+    depends_on:
+      setup:
+        condition: service_completed_successfully

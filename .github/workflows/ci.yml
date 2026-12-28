@@ -254,10 +254,43 @@ jobs:
           docker compose -f docker-compose.prod.yml exec -T api
           sh -c 'test "$APP_BASE_URL" = "http://localhost:8080"'
 
+      # 6.7 (ADR 033): the Render image (nginx + API in one container), at Render's free size
+      # (512 MB) and on the database seeded above. deploy/compose.render-test.yml adds it.
+      - name: Build the Render image
+        run: docker compose -f docker-compose.prod.yml -f deploy/compose.render-test.yml build render
+
+      - name: Start the Render image and wait until it is healthy
+        run: docker compose -f docker-compose.prod.yml -f deploy/compose.render-test.yml up -d --wait render
+
+      - name: Smoke test the Render image (the same checks, plus HSTS)
+        run: EXPECT_HSTS=1 bash scripts/prod_smoke.sh http://127.0.0.1:8081
+
+      # The client-IP rule (render-start.sh): the configured header is believed (CI's requests come
+      # from Docker's private network, the overlay's REAL_IP_FROM), a forged X-Forwarded-For isn't.
+      # nginx's access log shows the address it settled on.
+      - name: The Render image believes only the configured client-IP header
+        run: |
+          curl -s -o /dev/null -H 'X-Test-Client-IP: 203.0.113.7' http://127.0.0.1:8081/api/health
+          curl -s -o /dev/null -H 'X-Forwarded-For: 198.51.100.9' http://127.0.0.1:8081/api/health
+          logs=$(docker compose -f docker-compose.prod.yml -f deploy/compose.render-test.yml logs --no-color render)
+          grep -q '203\.0\.113\.7' <<<"$logs" || { echo "the configured header was not used"; exit 1; }
+          if grep -q '198\.51\.100\.9' <<<"$logs"; then echo "a forged X-Forwarded-For was believed"; exit 1; fi
+          echo "client IP: configured header used, forged X-Forwarded-For ignored"
+
+      # verify-full to Neon needs the CA bundle SSL_CERT_FILE names; the API never holds the owner.
+      - name: The Render image has its CA bundle and no database owner password
+        run: >-
+          docker compose -f docker-compose.prod.yml -f deploy/compose.render-test.yml exec -T render
+          sh -c 'test -s "$SSL_CERT_FILE" && test -z "${POSTGRES_ADMIN_USER:-}" && test -z "${POSTGRES_ADMIN_PASSWORD:-}"'
+
+      # Render's free plan has 512 MB: how much of it the two processes use after the smoke test.
+      - name: Memory of the Render image
+        run: docker stats --no-stream --format '{{.Name}}  {{.MemUsage}}  {{.MemPerc}}'
+
       - name: Show the containers' logs (failed runs only)
         if: failure()
-        run: docker compose -f docker-compose.prod.yml logs --no-color
+        run: docker compose -f docker-compose.prod.yml -f deploy/compose.render-test.yml logs --no-color
 
       - name: Stop the stack
         if: always()
-        run: docker compose -f docker-compose.prod.yml down -v
+        run: docker compose -f docker-compose.prod.yml -f deploy/compose.render-test.yml down -v

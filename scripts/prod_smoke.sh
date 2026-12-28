@@ -4,11 +4,15 @@
 #
 #   bash scripts/prod_smoke.sh                 # http://127.0.0.1:8080
 #   bash scripts/prod_smoke.sh http://host:port
+#   EXPECT_HSTS=1 bash scripts/prod_smoke.sh https://<name>.onrender.com   # the Render image (6.7)
+#   SMOKE_SIGNUP=0 bash scripts/prod_smoke.sh https://...   # skip the test sign-up (a live site)
 #
 # No LLM call: it checks the wiring (routes, headers, caching, a sign-up and its cookie), not answers.
 set -euo pipefail
 
 BASE="${1:-http://127.0.0.1:8080}"
+EXPECT_HSTS="${EXPECT_HSTS:-0}"    # 1: the Render image (HTTPS only) must send HSTS; 0: must not
+SMOKE_SIGNUP="${SMOKE_SIGNUP:-1}"  # 0: no test account (it would stay in a live database)
 failures=0
 
 pass() { echo "ok    $1"; }
@@ -61,6 +65,17 @@ for path in / /settings /theme.js "$asset" /api/health /assets/no-such-chunk.js;
   expect_header "$path" X-Content-Type-Options nosniff "nosniff"
 done
 expect_header / Content-Security-Policy "frame-ancestors 'none'" "no framing"
+# HSTS (6.7): only where the app is always HTTPS. On plain http://localhost it would be ignored,
+# and a copy that leaked into the local web image would mean the two configs got mixed up.
+if [ "$EXPECT_HSTS" = 1 ]; then
+  for path in / "$asset" /api/health /assets/no-such-chunk.js; do
+    expect_header "$path" Strict-Transport-Security "max-age=31536000" "HSTS"
+  done
+elif [ -z "$(header / Strict-Transport-Security)" ]; then
+  pass "no HSTS on the plain-http stack"
+else
+  fail "HSTS sent on the plain-http stack"
+fi
 
 # 4. Caching: hashed chunks forever, everything else revalidated, a 404 never kept.
 expect_header "$asset" Cache-Control immutable "hashed chunk cached for good"
@@ -73,22 +88,26 @@ else
 fi
 
 # 5. A sign-up through nginx: 201, and the refresh cookie scoped to /api/auth, httpOnly.
-email="smoke-$(date +%s)-$RANDOM@example.com"
-password="smoke-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-signup=$(curl -s -D - -o /dev/null -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$email\",\"password\":\"$password\"}" "$BASE/api/auth/signup")
-if echo "$signup" | head -1 | grep -q ' 201'; then pass "sign-up → 201"; else fail "sign-up: $(echo "$signup" | head -1)"; fi
-cookie=$(echo "$signup" | grep -i '^set-cookie: qm_refresh=' | tr -d '\r')
-if [[ "$cookie" == *"Path=/api/auth"* && "$cookie" == *"HttpOnly"* ]]; then
-  pass "refresh cookie: Path=/api/auth, HttpOnly"
+if [ "$SMOKE_SIGNUP" = 1 ]; then
+  email="smoke-$(date +%s)-$RANDOM@example.com"
+  password="smoke-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  signup=$(curl -s -D - -o /dev/null -H 'Content-Type: application/json' \
+    -d "{\"email\":\"$email\",\"password\":\"$password\"}" "$BASE/api/auth/signup")
+  if echo "$signup" | head -1 | grep -q ' 201'; then pass "sign-up → 201"; else fail "sign-up: $(echo "$signup" | head -1)"; fi
+  cookie=$(echo "$signup" | grep -i '^set-cookie: qm_refresh=' | tr -d '\r')
+  if [[ "$cookie" == *"Path=/api/auth"* && "$cookie" == *"HttpOnly"* ]]; then
+    pass "refresh cookie: Path=/api/auth, HttpOnly"
+  else
+    fail "refresh cookie: '$cookie'"
+  fi
+  # A reply with a token is never cached (audit QM-18).
+  if echo "$signup" | grep -i '^cache-control:' | grep -q 'no-store'; then
+    pass "sign-up reply: Cache-Control no-store"
+  else
+    fail "sign-up reply has no 'Cache-Control: no-store'"
+  fi
 else
-  fail "refresh cookie: '$cookie'"
-fi
-# A reply with a token is never cached (audit QM-18).
-if echo "$signup" | grep -i '^cache-control:' | grep -q 'no-store'; then
-  pass "sign-up reply: Cache-Control no-store"
-else
-  fail "sign-up reply has no 'Cache-Control: no-store'"
+  echo "skip  the sign-up (SMOKE_SIGNUP=0)"
 fi
 
 echo
