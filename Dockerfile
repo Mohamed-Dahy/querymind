@@ -13,7 +13,7 @@
 # digest makes a rebuild use exactly the same bytes, even if someone re-pushes the tag. Dependabot
 # (docker) proposes the new digest when the tag moves.
 # uv's own image, pinned to the version the lock file was made with: only its binary is used.
-FROM ghcr.io/astral-sh/uv:0.11.12@sha256:3a59a3cdd5f7c217faa36e32dbc7fddbb0412889c2a0a5229f6d790e5a019dd7 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS build
 COPY --from=uv /uv /usr/local/bin/uv
