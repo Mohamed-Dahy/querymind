@@ -53,6 +53,25 @@ describe('ShowYourWork on the recorded repair', () => {
   })
 })
 
+describe('ShowYourWork after a try with no SQL (11.4)', () => {
+  it('shows why it wrote none, no empty code, and diffs the next try against real SQL', () => {
+    const dialog = renderWork({
+      ...answer,
+      attempts: [
+        { sql: 'SELECT 1', kind: 'db_error', message: 'No.' },
+        { sql: '', kind: 'no_sql', message: 'No sales table here.' },
+      ],
+      sql: 'SELECT 2',
+    })
+
+    const tries = within(section(dialog, 'The SQL, 3 tries')).getAllByRole('listitem')
+    expect(tries[1]).toHaveTextContent(/^Try 2No SQL: .* No sales table here\.$/)
+    expect(tries[1]?.querySelector('pre')).toBeNull()
+    expect(tries[2]?.querySelector('del')).toHaveTextContent('removed: 1')
+    expect(tries[2]?.querySelector('ins')).toHaveTextContent('added: 2')
+  })
+})
+
 describe('ShowYourWork on recorded answers', () => {
   it('says how many tables were picked, and which', () => {
     const dialog = renderWork(answer)
@@ -168,6 +187,18 @@ describe('triesOf', () => {
     const tries = triesOf({ ...answer, attempts: [suspicious], sql: 'SELECT 3' })
 
     expect(tries.map((one) => one.used)).toEqual([false, true])
+  })
+
+  it('a suspicious result kept after a repair with no SQL (11.4) is still listed once', () => {
+    const suspicious = { sql: 'SELECT 2', kind: 'suspicious', message: 'Empty.' } as const
+    const noSql = { sql: '', kind: 'no_sql', message: 'No table for it.' } as const
+
+    const tries = triesOf({ ...answer, attempts: [suspicious, noSql], sql: 'SELECT 2' })
+
+    expect(tries.map((one) => [one.sql, one.used])).toEqual([
+      ['SELECT 2', true],
+      ['', false],
+    ])
   })
 })
 

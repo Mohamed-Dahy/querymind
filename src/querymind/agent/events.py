@@ -19,7 +19,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict
 
-from querymind.agent.schemas import AgentReply, ShownSchema, SqlAttempt
+from querymind.agent.schemas import AgentReply, AttemptKind, ShownSchema, SqlAttempt
 from querymind.semantic.retrieval import SchemaSelection
 
 StepName = Literal[
@@ -86,8 +86,7 @@ class AttemptFailedEvent(_Event):
 
     type: Literal["attempt_failed"] = "attempt_failed"
     attempt: int
-    # too_heavy: 9.4; too_large: audit QM-01
-    kind: Literal["unsafe", "db_error", "timeout", "suspicious", "too_heavy", "too_large"]
+    kind: AttemptKind
     message: str
 
 
@@ -169,6 +168,8 @@ class TraceBuilder:
             if draft is None or not draft.wants_sql:
                 return []
             self._attempt += 1
+            if draft.no_sql:  # 11.4: no SQL to show, only why: a failed try like the others
+                return self._failed(writes)
             return [SqlEvent(attempt=self._attempt, sql=draft.sql, explanation=draft.explanation)]
         if node == "check_result":
             warnings = [

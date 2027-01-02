@@ -68,6 +68,7 @@ class AgentState(TypedDict, total=False):
     # Filled in by the nodes.
     schema_selection: SchemaSelection | None  # which tables the LLM was shown, and why (3.3)
     repair_schema_text: str | None  # what a repair sees: wider than schema_text (3.3)
+    wide_schema_text: str | None  # 11.4: what a retry after a no-SQL reply sees (the whole schema)
     examples: list[FewShotExample]  # few-shot examples for this question (3.5), never in history
     search_question: str | None  # what retrieval searched with: the follow-up rewritten (3.6)
     draft: SqlDraft | None  # the query to try next (from generate_sql or repair_sql), not trusted
@@ -106,6 +107,7 @@ def new_turn(*, question: str, schema_text: str, table_names: list[str]) -> Agen
         "table_names": table_names,
         "schema_selection": None,
         "repair_schema_text": None,
+        "wide_schema_text": None,
         "examples": [],
         "search_question": None,
         "draft": None,

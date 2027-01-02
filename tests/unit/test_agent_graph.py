@@ -5,7 +5,7 @@ path is covered by tests/integration/test_pipeline.py.
 """
 
 from collections import deque
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import psycopg
@@ -13,7 +13,7 @@ import pytest
 from pydantic import BaseModel, SecretStr
 
 from querymind.agent import graph as graph_module
-from querymind.agent.graph import build_graph
+from querymind.agent.graph import build_graph, turn_from
 from querymind.agent.schemas import AnswerSummary, Clarification, SqlAttempt, SqlDraft
 from querymind.agent.state import AgentContext, AgentState
 from querymind.config import Settings
@@ -216,6 +216,8 @@ def test_diagram_shows_the_nodes_and_edges() -> None:
         "check_result -.-> summarize",
         "check_result -.-> repair_sql",
         "repair_sql -.-> run_sql",  # the self-correction loop
+        "generate_sql -.-> repair_sql",  # 11.4: no SQL, only why: retry with the whole schema
+        "repair_sql -.-> repair_sql",  # 11.4: a repair that wrote no SQL gets the wide retry
         "summarize --> remember",
         "remember --> __end__",  # every turn is written to the history (2.6)
     ]:
@@ -499,3 +501,99 @@ def test_a_heavy_result_is_answered_with_a_warning_and_no_repair(executor: StubE
     final = build_graph().invoke(START, context=context(llm))
     assert [w.code for w in final["warnings"]] == ["heavy_query"]
     assert final.get("attempts", []) == []
+
+
+# --- No SQL, only why (11.4) ----------------------------------------------------------------
+
+NO_SQL = SqlDraft(
+    sql="",
+    explanation="No table in the schema records sales of products.",
+    tables_used=[],
+)
+# The texts retrieval would have chosen: the first try's, the repair's, and the whole schema.
+NARROW = "Table categories (category_id smallint PK, ...)"
+NEIGHBOURS = NARROW + "\nTable products (product_id smallint PK, ...)"
+WHOLE = NEIGHBOURS + "\nTable orders (order_id smallint PK, order_date date, ...)"
+RETRIEVED: AgentState = START | {
+    "schema_text": NARROW,
+    "repair_schema_text": NEIGHBOURS,
+    "wide_schema_text": WHOLE,
+}
+
+
+def test_no_sql_gets_one_repair_that_sees_the_whole_schema(executor: StubExecutor) -> None:
+    llm = FakeLLMProvider([NO_SQL, GOOD, "91."])
+    final = build_graph().invoke(RETRIEVED, context=context(llm))
+
+    assert final["result"] == RESULT
+    (attempt,) = final["attempts"]
+    assert (attempt.error_kind, attempt.sql) == ("no_sql", "")
+    assert attempt.detail == NO_SQL.explanation
+    generate_call, repair_call, _summary = llm.calls
+    assert "Table orders" not in generate_call.prompt
+    assert "Table orders" in repair_call.prompt  # not only the neighbours: everything
+    assert "You wrote no SQL." in repair_call.prompt
+    assert NO_SQL.explanation in repair_call.prompt
+    assert len(executor.queries) == 1  # the no-SQL try ran nothing
+
+
+def test_a_database_error_repair_still_sees_only_the_neighbours(executor: StubExecutor) -> None:
+    executor.replies.append(db_error())
+    llm = FakeLLMProvider([GOOD, GOOD, "91."])
+    build_graph().invoke(RETRIEVED, context=context(llm))
+    repair_prompt = llm.calls[1].prompt
+    assert "Table products" in repair_prompt
+    assert "Table orders" not in repair_prompt
+
+
+def test_no_sql_from_the_whole_schema_ends_the_run(executor: StubExecutor) -> None:
+    # The second no-SQL reply came from every table: the data isn't there. No third try, even
+    # with one left: Pipeline.ask answers with the explanation.
+    llm = FakeLLMProvider([NO_SQL, NO_SQL])
+    final = build_graph().invoke(RETRIEVED, context=context(llm))
+
+    assert "result" not in final
+    assert final["draft"].no_sql
+    assert [a.error_kind for a in final["attempts"]] == ["no_sql", "no_sql"]
+    assert len(llm.calls) == 2
+    assert executor.queries == []
+    assert final["history"][-1].kind == "refusal"
+    assert final["history"][-1].reply == NO_SQL.explanation
+
+
+def test_no_sql_without_tries_left_ends_the_run(executor: StubExecutor) -> None:
+    llm = FakeLLMProvider([NO_SQL])
+    final = build_graph().invoke(RETRIEVED, context=context(llm, max_sql_attempts=1))
+    assert "result" not in final
+    assert len(llm.calls) == 1
+
+
+def test_a_repair_with_no_sql_gets_the_wide_retry(executor: StubExecutor) -> None:
+    # A database error, then the repair (neighbours) writes no SQL: one more try, on everything.
+    executor.replies.append(db_error())
+    llm = FakeLLMProvider([GOOD, NO_SQL, GOOD, "91."])
+    final = build_graph().invoke(RETRIEVED, context=context(llm))
+
+    assert final["result"] == RESULT
+    assert [a.error_kind for a in final["attempts"]] == ["db_error", "no_sql"]
+    assert "Table orders" not in llm.calls[1].prompt
+    assert "Table orders" in llm.calls[2].prompt
+
+
+def test_no_sql_after_a_suspicious_result_keeps_that_result(executor: StubExecutor) -> None:
+    executor.replies.append(EMPTY)  # suspicious → repair → no SQL, and no try left
+    llm = FakeLLMProvider([GOOD, NO_SQL, "None."])
+    final = build_graph().invoke(RETRIEVED, context=context(llm, max_sql_attempts=2))
+    assert final["result"] == EMPTY
+    assert [a.error_kind for a in final["attempts"]] == ["suspicious", "no_sql"]
+    # The answer is the query that ran, not the empty draft, and the history keeps it as one.
+    assert final["sql"] == final["attempts"][0].sql != ""
+    assert final["explanation"] != final["draft"].explanation
+    assert turn_from(cast(AgentState, final)).kind == "answer"
+
+
+def test_without_retrieval_the_retry_sees_the_schema_it_had(executor: StubExecutor) -> None:
+    llm = FakeLLMProvider([NO_SQL, GOOD, "91."])
+    final = build_graph().invoke(START, context=context(llm))
+    assert final["result"] == RESULT
+    assert START["schema_text"] in llm.calls[1].prompt

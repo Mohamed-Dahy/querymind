@@ -125,8 +125,11 @@ def build_graph(*, checkpointer: BaseCheckpointSaver[str] | None = None) -> Agen
     graph.add_edge(START, "retrieve_schema")
     # 9.2: a cache hit already has its SQL: straight to run_sql, which checks it as usual.
     graph.add_conditional_edges("retrieve_schema", _after_retrieve, ["generate_sql", "run_sql"])
-    # A draft can be a refusal or a clarifying question instead of SQL (2.4): then stop.
-    graph.add_conditional_edges("generate_sql", _after_generate, ["run_sql", "remember"])
+    # A draft can be a refusal or a clarifying question instead of SQL (2.4): then stop. Or
+    # no SQL, only why (11.4): a repair that sees the whole schema.
+    graph.add_conditional_edges(
+        "generate_sql", _after_generate, ["run_sql", "repair_sql", "remember"]
+    )
     # Conditional edges: the function looks at the state and names the next node.
     graph.add_conditional_edges(
         "run_sql",
@@ -135,7 +138,9 @@ def build_graph(*, checkpointer: BaseCheckpointSaver[str] | None = None) -> Agen
     )
     graph.add_conditional_edges("check_result", _after_check, ["repair_sql", "summarize"])
     # The loop: a repaired query goes back to run_sql, so it is validated again.
-    graph.add_conditional_edges("repair_sql", _after_repair, ["run_sql", "summarize", "remember"])
+    graph.add_conditional_edges(
+        "repair_sql", _after_repair, ["run_sql", "repair_sql", "summarize", "remember"]
+    )
     graph.add_edge("summarize", "remember")
     # Every turn, however it ended, is written to the history before the run stops (2.6).
     graph.add_edge("remember", END)
@@ -184,6 +189,7 @@ def _retrieve_schema(state: AgentState, runtime: Runtime[AgentContext]) -> Agent
     return {
         "schema_text": selection.schema_text,
         "repair_schema_text": selection.repair_schema_text,
+        "wide_schema_text": selection.wide_schema_text,
         "schema_selection": selection.info,
         # few-shot (3.5), for the first try and repairs; 9.5: the workspace's learned ones first
         "examples": _with_learned(
@@ -304,7 +310,7 @@ def _generate_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentSta
         history=state.get("history", []),
         examples=state.get("examples", []),
     )
-    return {"draft": draft, "cache_refused": False}
+    return {"draft": draft, "cache_refused": False, **_no_sql_attempt(draft)}
 
 
 def _sql_question(state: AgentState, runtime: Runtime[AgentContext]) -> str:
@@ -315,9 +321,13 @@ def _sql_question(state: AgentState, runtime: Runtime[AgentContext]) -> str:
     return question if change is None else change_question(question, change)
 
 
-def _after_generate(state: AgentState) -> str:
-    """SQL to run, or stop: Pipeline.ask returns the refusal or the clarifying question."""
-    return "run_sql" if require(state.get("draft"), "draft").wants_sql else "remember"
+def _after_generate(state: AgentState, runtime: Runtime[AgentContext]) -> str:
+    """SQL to run; a repair after no SQL (11.4); or stop: Pipeline.ask returns the refusal or
+    the clarifying question."""
+    draft = require(state.get("draft"), "draft")
+    if draft.no_sql:
+        return "repair_sql" if _retry_no_sql(state, runtime) else "remember"
+    return "run_sql" if draft.wants_sql else "remember"
 
 
 def _run_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
@@ -424,28 +434,56 @@ def _repair_sql(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState
     """Every failed or suspicious attempt + why → a new draft from the LLM.
 
     With retrieval, the repair sees the chosen tables plus their neighbours: if the first try
-    failed because a table was left out, it's now in view.
+    failed because a table was left out, it's now in view. After a no-SQL reply (11.4) it sees
+    every table this user may see: the missing table can be more than one join away (the
+    placeholder question had categories but neither order_details nor orders).
     """
+    attempts = state["attempts"]
+    narrow = state.get("repair_schema_text") or state["schema_text"]
+    wide = any(a.error_kind == "no_sql" for a in attempts)
     draft = repair_sql(
         runtime.context.llm_for("repair_sql"),
-        schema_text=state.get("repair_schema_text") or state["schema_text"],
+        schema_text=(state.get("wide_schema_text") or narrow) if wide else narrow,
         question=_sql_question(state, runtime),
         failed=state["attempts"],
         history=state.get("history", []),
         examples=state.get("examples", []),
     )
     # 9.2: a repaired query is the LLM's, not the cached one any more.
-    return {"draft": draft, "cache_hit": None}
+    return {"draft": draft, "cache_hit": None, **_no_sql_attempt(draft)}
 
 
-def _after_repair(state: AgentState) -> str:
-    """Run the repaired query; or, if the LLM now asks or refuses instead, stop there.
+def _after_repair(state: AgentState, runtime: Runtime[AgentContext]) -> str:
+    """Run the repaired query; a wide repair after a first no-SQL reply (11.4); or, if the LLM
+    asks or refuses instead, or still writes no SQL, stop there.
 
     With an earlier (suspicious) result in hand, answer it rather than dropping it.
     """
-    if require(state.get("draft"), "draft").wants_sql:
+    draft = require(state.get("draft"), "draft")
+    if draft.no_sql and _retry_no_sql(state, runtime):
+        return "repair_sql"
+    if draft.wants_sql and not draft.no_sql:
         return "run_sql"
     return "summarize" if state.get("result") is not None else "remember"
+
+
+def _no_sql_attempt(draft: SqlDraft) -> AgentState:
+    """11.4: a draft with no SQL, only why, is recorded as a failed try (it counts against
+    MAX_SQL_ATTEMPTS); the LLM's explanation is what the repair is told. Nothing otherwise."""
+    if not draft.no_sql:
+        return {}
+    attempt = SqlAttempt(
+        sql="", error_kind="no_sql", message=draft.explanation, detail=draft.explanation
+    )
+    logger.info("no sql, only an explanation", extra={"explanation": draft.explanation})
+    return {"attempts": [attempt], "needs_repair": True}
+
+
+def _retry_no_sql(state: AgentState, runtime: Runtime[AgentContext]) -> bool:
+    """One wide retry per question (11.4): after the first no-SQL reply, if a try is left. A
+    second one came from the whole schema already: the data isn't there, so stop and say why."""
+    no_sql = sum(a.error_kind == "no_sql" for a in state.get("attempts", []))
+    return no_sql == 1 and _tries_left(state, runtime)
 
 
 def _summarize(state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
@@ -487,6 +525,8 @@ def turn_from(state: AgentState) -> Turn:
     if draft is not None and draft.clarification is not None:
         reply = draft.clarification.memory_text()
         return Turn(question=question, kind="clarification", reply=reply)
+    if draft is not None and draft.no_sql:  # 11.4: answered with why, as a refusal
+        return Turn(question=question, kind="refusal", reply=draft.explanation)
     return Turn(question=question, kind="failed")
 
 

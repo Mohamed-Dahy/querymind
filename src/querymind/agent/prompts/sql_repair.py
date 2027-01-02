@@ -21,6 +21,10 @@ ERROR_HINTS = {
     "join has its condition, and filter or aggregate earlier:",
     "too_large": "It ran, but its result was too large to send. Return fewer or shorter columns, "
     "or aggregate instead of listing rows:",
+    # 11.4: the attempt's <sql> is empty; the repair now shows every table this user may see.
+    "no_sql": "You wrote no SQL. The schema above may now show more tables than before, so a "
+    "table you were missing may be there now. Write the query; if the data really isn't there, "
+    "leave sql empty and say in the explanation what is missing. Your reason was:",
 }
 
 ATTEMPT_TEMPLATE = """\

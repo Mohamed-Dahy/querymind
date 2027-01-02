@@ -16,6 +16,15 @@ MAX_OPTIONS = 4
 
 ConfidenceLevel = Literal["high", "medium", "low"]
 
+# Why one SQL try failed (SqlAttempt), as the API and the event stream report it too.
+# "suspicious" = it ran, but the result looked wrong (an empty result, duplicate rows).
+# "too_heavy" (9.4) = refused before running: the planner's estimate was far too high.
+# "too_large" (audit QM-01) = it ran, but its rows added up to more than MAX_RESULT_BYTES.
+# "no_sql" (11.4) = the LLM wrote no SQL, only why; nothing ran.
+type AttemptKind = Literal[
+    "unsafe", "db_error", "timeout", "suspicious", "too_heavy", "too_large", "no_sql"
+]
+
 
 class Clarification(BaseModel):
     """A question back to the user, when theirs has several reasonable meanings (2.4)."""
@@ -77,15 +86,25 @@ class SqlDraft(BaseModel):
 
     @model_validator(mode="after")
     def _has_an_answer(self) -> Self:
-        """No SQL is fine only when the LLM asks or refuses instead (else: LLMOutputError)."""
-        if not self.sql and self.refusal is None and self.clarification is None:
-            raise ValueError("sql is empty, and there is no clarification or refusal")
+        """No SQL is fine when the LLM asks or refuses instead, or says why it can't write any
+        (`no_sql`, 11.4). A reply with nothing in it at all is an LLMOutputError."""
+        if self.no_sql and not self.explanation:
+            raise ValueError("sql and explanation are empty, and no clarification or refusal")
         return self
 
     @property
     def wants_sql(self) -> bool:
         """False when the LLM refuses or asks back (refusal wins, then clarification)."""
         return self.refusal is None and self.clarification is None
+
+    @property
+    def no_sql(self) -> bool:
+        """The LLM should have written SQL but only explained why it couldn't (11.4).
+
+        Usually retrieval left out a table the question needs ("no table records sales"), so
+        the graph retries with the whole schema before the explanation reaches the user.
+        """
+        return self.wants_sql and not self.sql
 
 
 class AnswerSummary(BaseModel):
@@ -129,11 +148,8 @@ class SqlAttempt(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    sql: str  # the validated SQL if it passed the validator, else the LLM's draft
-    # "suspicious" = it ran, but the result looked wrong (an empty result, duplicate rows).
-    # "too_heavy" (9.4) = refused before running: the planner's estimate was far too high.
-    # "too_large" (audit QM-01) = it ran, but its rows added up to more than MAX_RESULT_BYTES.
-    error_kind: Literal["unsafe", "db_error", "timeout", "suspicious", "too_heavy", "too_large"]
+    sql: str  # the validated SQL if it passed the validator, else the LLM's draft ("" if no_sql)
+    error_kind: AttemptKind
     message: str  # for people: what the API would show
     detail: str  # for the LLM: the validator's reason, or Postgres's own short message
 

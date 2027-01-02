@@ -21,6 +21,7 @@ from querymind.agent.schemas import (
     AgentReply,
     AnswerSource,
     AskResult,
+    AttemptKind,
     ClarificationRequest,
     ConfidenceLevel,
     LLMUsage,
@@ -79,9 +80,8 @@ class ResultWarning(BaseModel):
 class FailedAttempt(BaseModel):
     """A SQL try that failed or looked wrong before the answer. No hint written for the LLM."""
 
-    sql: str
-    # too_heavy: 9.4; too_large: audit QM-01
-    kind: Literal["unsafe", "db_error", "timeout", "suspicious", "too_heavy", "too_large"]
+    sql: str  # "" for no_sql (11.4): the LLM wrote none
+    kind: AttemptKind
     message: str
 
 

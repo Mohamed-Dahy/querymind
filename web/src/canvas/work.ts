@@ -6,10 +6,6 @@ export type FailedKind = AskResponse['attempts'][number]['kind']
 export type WorkTry = { sql: string; failed?: { kind: FailedKind; message: string }; used: boolean }
 
 /**
- * Every try, the answer's last. When a repair of a suspicious result fails, the answer *is* that
- * suspicious query, so it isn't listed twice: its entry is the one that was used.
- */
-/**
  * The explorer with this answer's tables lit: those its SQL read, and those shown to the LLM that it
  * didn't use. The whole schema shown says nothing, so it isn't sent. Null if there's nothing to light.
  */
@@ -23,13 +19,18 @@ export function tablesPath({ tables_used: used, schema_selection: selection }: A
   return `/explore?${params.toString()}`
 }
 
+/**
+ * Every try, in order, the answer's usually last. When a repair of a suspicious result fails, the
+ * answer *is* that suspicious query, so it isn't listed twice: its entry is the one that was used.
+ * A repair that wrote no SQL (11.4) can come after it, so the last try *with* SQL is the one checked.
+ */
 export function triesOf(reply: AskResponse): WorkTry[] {
   const tries: WorkTry[] = reply.attempts.map(({ sql, kind, message }) => ({
     sql,
     failed: { kind, message },
     used: false,
   }))
-  const last = tries.at(-1)
+  const last = tries.findLast((one) => one.failed?.kind !== 'no_sql')
   if (last?.failed?.kind === 'suspicious' && last.sql === reply.sql) {
     last.used = true
     return tries

@@ -133,6 +133,52 @@ describe('other endings', () => {
     expect(states(events)).toMatchObject({ check: 'failed' })
   })
 
+  it('no SQL, only why (11.4): a failed try, and no step blamed for it', () => {
+    const events: TraceEvent[] = [
+      { type: 'step', node: 'generate_sql', status: 'started' },
+      { type: 'attempt_failed', attempt: 1, kind: 'no_sql', message: 'No sales table.' },
+      { type: 'step', node: 'generate_sql', status: 'finished', duration_ms: 1 },
+    ]
+
+    expect(states(events)).toMatchObject({ write: 'done', validate: 'waiting', run: 'waiting' })
+    expect(railFrom(events, { ended: false }).tries).toEqual([
+      {
+        attempt: 1,
+        sql: '',
+        explanation: 'No sales table.',
+        failed: { kind: 'no_sql', message: 'No sales table.' },
+      },
+    ])
+  })
+
+  it('no SQL, then the repair answers (11.4): every step done, both tries kept', () => {
+    const events: TraceEvent[] = [
+      { type: 'step', node: 'retrieve_schema', status: 'started' },
+      { type: 'step', node: 'retrieve_schema', status: 'finished', duration_ms: 1 },
+      { type: 'step', node: 'generate_sql', status: 'started' },
+      { type: 'attempt_failed', attempt: 1, kind: 'no_sql', message: 'No sales table.' },
+      { type: 'step', node: 'generate_sql', status: 'finished', duration_ms: 1 },
+      { type: 'step', node: 'repair_sql', status: 'started' },
+      { type: 'sql', attempt: 2, sql: 'SELECT 1', explanation: 'Sales by category.' },
+      { type: 'step', node: 'repair_sql', status: 'finished', duration_ms: 1 },
+      { type: 'step', node: 'run_sql', status: 'started' },
+      { type: 'validated', attempt: 2 },
+      { type: 'step', node: 'run_sql', status: 'finished', duration_ms: 1 },
+      { type: 'step', node: 'check_result', status: 'started' },
+      { type: 'step', node: 'check_result', status: 'finished', duration_ms: 1 },
+      { type: 'step', node: 'summarize', status: 'started' },
+      { type: 'step', node: 'summarize', status: 'finished', duration_ms: 1 },
+    ]
+    const rail = railFrom(events, { ended: true })
+
+    expect(Object.values(rail.steps).map((step) => step.state)).toEqual(Array(7).fill('done'))
+    expect(rail.tries.map(({ attempt, sql, failed }) => [attempt, sql, failed?.kind])).toEqual([
+      [1, '', 'no_sql'],
+      [2, 'SELECT 1', undefined],
+    ])
+    expect(rail.repairs).toBe(1)
+  })
+
   it('a step that failed (the LLM, say)', () => {
     const events: TraceEvent[] = [
       { type: 'step', node: 'generate_sql', status: 'started' },
@@ -190,6 +236,17 @@ describe('repairAnnouncement', () => {
 
     expect(repairAnnouncement(railFrom(events, { ended: false }))).toBe(
       'The result of SQL try 1 looked wrong, repairing.',
+    )
+  })
+
+  it('says when a try wrote no SQL (11.4)', () => {
+    const events: TraceEvent[] = [
+      { type: 'attempt_failed', attempt: 1, kind: 'no_sql', message: 'No sales table.' },
+      { type: 'step', node: 'repair_sql', status: 'started' },
+    ]
+
+    expect(repairAnnouncement(railFrom(events, { ended: false }))).toBe(
+      'Try 1 wrote no SQL, repairing.',
     )
   })
 })

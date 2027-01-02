@@ -102,8 +102,9 @@ class RecordingRetriever:
     ) -> Selection:
         self.calls.append((question, tuple(also)))
         info = SchemaSelection(mode="retrieved", tables=("customer",), schema_tokens=10)
+        text = "Table customer"
         return Selection(
-            schema_text="Table customer", repair_schema_text="Table customer", info=info
+            schema_text=text, repair_schema_text=text, wide_schema_text=text, info=info
         )
 
 
