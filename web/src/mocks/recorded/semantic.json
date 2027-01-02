@@ -873,7 +873,9 @@
             "sales",
             "turnover",
             "income",
-            "sales amount"
+            "sales amount",
+            "sold",
+            "best-selling"
           ]
         },
         {
