@@ -14,6 +14,7 @@ from cryptography.fernet import Fernet
 
 from querymind.config import Settings, load_settings
 from querymind.insights.board import MAX_QUESTIONS
+from querymind.llm import create_embedding_provider, create_llm_provider
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = ROOT / "deploy" / "blitz.env.example"
@@ -29,8 +30,7 @@ STAND_INS = {
     "APP_DB_PASSWORD": "app-stand-in",
     "JWT_SECRET": "j" * 48,
     "SECRETS_KEY": Fernet.generate_key().decode(),
-    "GOOGLE_API_KEY": "google-stand-in",
-    "GROQ_API_KEY": "groq-stand-in",
+    "GROQ_API_KEY": "gsk_stand_in",
 }
 
 
@@ -77,6 +77,7 @@ def test_secrets_are_set_in_the_dashboard_never_written_here() -> None:
     env = _env_vars()
     secrets = {name for name in env if _is_secret(name)}
     assert secrets >= {"JWT_SECRET", "SECRETS_KEY", "ANALYST_RO_PASSWORD", "APP_DB_PASSWORD"}
+    assert "GROQ_API_KEY" in secrets
     assert [name for name in secrets if env[name]] == []
     # Every empty one has a stand-in, so the tests below load what the dashboard would.
     assert {name for name, value in env.items() if not value} <= STAND_INS.keys()
@@ -94,17 +95,47 @@ def test_the_app_starts_in_prod_at_its_address(live_settings: Settings) -> None:
     assert live_settings.app_base_url == "https://querymind.prod.page"
 
 
-def test_the_demo_runs_on_gemini_flash_lite(live_settings: Settings) -> None:
-    assert live_settings.llm_credentials()[0] == "gemini-3.5-flash-lite"
-    assert live_settings.llm_provider == "gemini"
+def test_the_demo_runs_on_groq_gpt_oss_120b(live_settings: Settings) -> None:
+    assert live_settings.llm_provider == "groq"
+    assert live_settings.llm_credentials()[0] == "openai/gpt-oss-120b"
+    assert create_llm_provider(live_settings).name == "groq"
     assert live_settings.router_small_model is None  # routing would spend a second model's quota
 
 
-def test_the_caps_are_set_and_fit_a_board(live_settings: Settings) -> None:
+def test_no_request_goes_to_google(live_settings: Settings) -> None:
+    # 6.10 / 11.2: Google's terms rule out its free tier for an app offered in the EEA. The LLM is
+    # Groq (above); embeddings are the only other Google call, and there are none without a key.
+    assert "GOOGLE_API_KEY" not in _env_vars()
+    assert live_settings.google_api_key is None
+    assert create_embedding_provider(live_settings) is None
+    # So tables are found by keyword search, the one mode that needs no embeddings.
+    assert live_settings.retrieval_mode == "keyword"
+    assert live_settings.retrieval_max_tables == 10
+
+
+def test_a_blank_google_key_still_means_no_call_to_google(
+    live_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Emptied in the dashboard instead of deleted: still no embedder, so still no call.
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
+    blank = load_settings(env_file=None)
+    assert blank.google_api_key is not None  # Settings reads it as an empty secret...
+    assert create_embedding_provider(blank) is None  # ...which builds nothing
+
+
+def test_the_caps_fit_groqs_free_quota(live_settings: Settings) -> None:
     s = live_settings
-    # Flash-Lite's free 500 requests a day, 4 LLM calls a question at most (default: 1000).
-    assert s.rate_questions_total_per_day * 4 <= 500
-    assert s.rate_questions_per_day <= s.rate_questions_total_per_day
-    # A board: its plan and its questions, one after another, within about a minute.
+    # Groq's free 100 requests a day for gpt-oss-120b, 4 LLM calls a question at most.
+    assert s.rate_questions_total_per_day * 4 <= 100
+    # Per person on the demo key: under the total, and 8K tokens a minute with a question of
+    # about 4,000-5,300 tokens means two a minute at most.
+    assert (
+        s.rate_demo_questions_per_day is not None and s.rate_demo_questions_per_minute is not None
+    )
+    assert s.rate_demo_questions_per_day < s.rate_questions_total_per_day
+    assert s.rate_demo_questions_per_minute <= 2
+    # A board (its plan + up to 6 questions) can't fit on the demo key, so it needs the visitor's
+    # own key, whose general limits must then fit one within about a minute.
+    assert s.boards_on_demo_key is False
     assert s.rate_questions_per_minute >= MAX_QUESTIONS + 1
     assert s.rate_questions_at_once_total == 4

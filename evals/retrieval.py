@@ -264,8 +264,12 @@ def main() -> int:
         if args.provider:
             settings = settings.model_copy(update={"llm_provider": args.provider})
         inner = create_embedding_provider(settings)
-        if inner is None:
-            print("Error: GOOGLE_API_KEY is not set: retrieval needs embeddings.", file=sys.stderr)
+        # Keyword search needs no embeddings (11.2: the live demo has no Google key).
+        if inner is None and set(args.modes) != {"keyword"}:
+            print(
+                "Error: GOOGLE_API_KEY is not set: only --modes keyword runs without embeddings.",
+                file=sys.stderr,
+            )
             return 1
         llm = (
             CountingLLM(create_llm_provider(settings), delay_seconds=args.delay)
@@ -281,7 +285,7 @@ def main() -> int:
         print("Is the database running? docker compose up -d --wait", file=sys.stderr)
         return 1
 
-    embeddings = CachedEmbeddings(inner)
+    embeddings = CachedEmbeddings(inner) if inner is not None else None
     retrievers = {
         (mode, k): SchemaRetriever(
             catalog=catalog,
@@ -319,7 +323,7 @@ def main() -> int:
         meta = {
             "Date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
             "Suites": f"{', '.join(suites)} ({len(items)} questions)",
-            "Embeddings": embeddings.name,
+            "Embeddings": embeddings.name if embeddings else "none (keyword search only)",
             "Max tables": str(settings.retrieval_max_tables),
         }
         if llm:

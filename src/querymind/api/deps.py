@@ -18,6 +18,7 @@ from querymind.api.ratelimit import RateLimits
 from querymind.auth.errors import ForbiddenError, NotAuthenticatedError
 from querymind.auth.tokens import AuthUser, TokenService
 from querymind.db.executor import QueryResult
+from querymind.insights.board import BoardNeedsOwnKeyError
 from querymind.llm import LLMProvider
 from querymind.llm.tracing import NoTracer, Tracer
 from querymind.llm.workspace import WorkspaceLLMs
@@ -263,6 +264,33 @@ def _on_demo_key(llms: WorkspaceLLMs | None, user: AuthUser) -> bool:
         return not llms.has_own_key(user.workspace_id)
     except StoreUnavailableError:
         return True
+
+
+def get_boards_on_demo_key(request: Request) -> bool:
+    """Whether "Build a board" may run on the demo key (BOARDS_ON_DEMO_KEY, 11.2)."""
+    allowed: bool = request.app.state.boards_on_demo_key
+    return allowed
+
+
+def require_board_key(
+    user: CurrentUser,
+    llms: Annotated[WorkspaceLLMs | None, Depends(get_workspace_llms)],
+    allowed: Annotated[bool, Depends(get_boards_on_demo_key)],
+) -> None:
+    """A board needs the workspace's own key where the demo key can't run one (11.2). Before
+    `limit_questions`, so a refused board uses up none of the user's limits. It also answers a
+    board on the workspace's own database with no key saved, which would fail anyway (an own
+    database needs an own key, OwnKeyRequiredError): the same fix, save a key.
+
+    Raises:
+        BoardNeedsOwnKeyError: BOARDS_ON_DEMO_KEY is off and the workspace saved no key (409).
+    """
+    if not allowed and _on_demo_key(llms, user):
+        raise BoardNeedsOwnKeyError(
+            "A board asks up to 7 questions at once, more than the shared demo key allows. "
+            "Save your own LLM key in Settings → Key to build boards; single questions on the "
+            "demo data still work without one."
+        )
 
 
 def limit_key_checks(

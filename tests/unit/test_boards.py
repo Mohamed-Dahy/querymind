@@ -6,14 +6,19 @@ Fake LLM and stub schema: no DB, no network.
 from typing import Any
 
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from querymind.api.main import create_app
+from querymind.api.ratelimit import RateLimits
+from querymind.config import Settings
 from querymind.insights.board import MAX_QUESTIONS, BoardPlan, outline, plan_board
 from querymind.llm import LLMProvider
 from querymind.llm.fake import FakeLLMProvider
+from querymind.llm.workspace import WorkspaceLLMs
 from querymind.store.audit import AuditEntry
-from tests.auth_helpers import signed_in
+from tests.auth_helpers import TEST_USER, signed_in
 from tests.unit.test_conversation import SCHEMA, StubExecutor, executor, pipeline_with
+from tests.unit.test_llm_keys import GROQ_KEY, MemoryKeys, build, one_question_for_everyone
 
 __all__ = ["executor"]  # the fixture, used by name below
 
@@ -105,3 +110,45 @@ def test_boards_need_a_login_and_a_request() -> None:
         assert api.post("/boards/plan", json={"request": "sales"}).status_code == 401
     with client(FakePlanner()) as api:
         assert api.post("/boards/plan", json={"request": ""}).status_code == 422
+
+
+# --- Boards on the demo key (11.2): off on the live demo, where the free quota can't run one ---
+
+
+def board_app(keys: MemoryKeys, limits: RateLimits | None = None) -> TestClient:
+    app = create_app(
+        pipeline=FakePlanner(),  # type: ignore[arg-type]
+        llm_keys=keys,  # type: ignore[arg-type]
+        workspace_llms=WorkspaceLLMs(keys, keys, build=build),  # type: ignore[arg-type]
+        limits=limits,
+        boards_on_demo_key=False,
+    )
+    return TestClient(signed_in(app), raise_server_exceptions=False)
+
+
+def test_a_board_on_the_demo_key_needs_an_own_key_and_uses_up_no_limit() -> None:
+    limits = one_question_for_everyone()
+    with board_app(MemoryKeys(), limits) as api:
+        response = api.post("/boards/plan", json={"request": "Build me a sales overview"})
+
+    assert response.status_code == 409
+    body = response.json()
+    assert body["error"] == "board_needs_own_key" and "Settings → Key" in body["message"]
+    # Refused before the limits: the one question for everyone is still there.
+    limits.check_question(TEST_USER.user_id, demo_key=True)
+
+
+def test_a_workspace_with_its_own_key_still_builds_boards() -> None:
+    keys = MemoryKeys()
+    keys.save(TEST_USER.workspace_id, "groq", "openai/gpt-oss-120b", SecretStr(GROQ_KEY))
+    with board_app(keys) as api:
+        response = api.post("/boards/plan", json={"request": "Build me a sales overview"})
+
+    assert response.status_code == 200 and response.json()["title"] == "Sales overview"
+
+
+def test_boards_run_on_the_demo_key_by_default() -> None:
+    # BOARDS_ON_DEMO_KEY defaults to on (dev, evals); only the live demo turns it off.
+    assert Settings.model_fields["boards_on_demo_key"].default is True
+    with client(FakePlanner()) as api:
+        assert api.post("/boards/plan", json={"request": "sales"}).status_code == 200

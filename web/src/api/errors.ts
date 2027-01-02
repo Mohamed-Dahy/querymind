@@ -40,6 +40,7 @@ export const ERROR_TITLES = {
   connection_unreadable: "The saved database can't be read.",
   conversation_other_database: 'This conversation is about another database.',
   llm_key_required: 'Your own database needs your own LLM key.',
+  board_needs_own_key: 'Boards need your own LLM key.',
   onboarding_running: 'This database is being onboarded.',
   dictionary_not_found: 'No data dictionary yet.',
   dictionary_invalid: "That change doesn't fit the dictionary.",

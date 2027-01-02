@@ -95,7 +95,9 @@ def create_embedding_provider(settings: Settings) -> EmbeddingProvider | None:
     """Gemini embeddings for schema retrieval (3.3), or None when GOOGLE_API_KEY isn't set.
 
     Separate from the LLM: the agent can write SQL with Groq and still search with Google.
+    A blank value counts as not set (11.2): a variable emptied in a host's dashboard must mean
+    no call to Google, not calls with an empty key.
     """
-    if settings.google_api_key is None:
+    if settings.google_api_key is None or not settings.google_api_key.get_secret_value():
         return None
     return GeminiEmbeddings(model=settings.embedding_model, api_key=settings.google_api_key)

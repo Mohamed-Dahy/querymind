@@ -46,11 +46,18 @@ With `.env.neon` holding Neon's connection details and owner role:
 uv run --env-file .env.neon python data/seed_northwind.py
 uv run --env-file .env.neon python data/seed_chinook.py
 uv run --env-file .env.neon python data/setup_app_db.py
-uv run --env-file .env.neon python scripts/build_index.py
+uv run --env-file .env.neon python scripts/build_index.py --fake-embeddings
 ```
+
+`--fake-embeddings`: the live demo searches the schema index by keyword only (no Google key), so the
+index needs its words, not real vectors. Run it again after a schema or semantic-layer change.
 
 ## Good to know
 
+- **The demo's model.** Visitors without their own key are answered by Groq's `openai/gpt-oss-120b`, and
+  nothing calls Google: no `GOOGLE_API_KEY`, so tables are found by keyword search. Its free quota is
+  small (10 requests a minute, 100 a day), so the caps are tight and "Build a board" needs the
+  visitor's own key (Settings → Key).
 - **It sleeps.** After 30 minutes without a visitor the app stops; the next visitor waits while it starts
   again. Watches and scheduled reports run only while it is awake. Never add a keep-alive ping: it would
   use up Neon's free compute hours.

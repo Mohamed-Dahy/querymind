@@ -124,9 +124,12 @@ def stored_hashes(
 
 
 def stale_documents(
-    docs: Sequence[SchemaDoc], stored: dict[str, tuple[str, str]], *, model: str
+    docs: Sequence[SchemaDoc], stored: dict[str, tuple[str, str]], *, model: str | None
 ) -> list[SchemaDoc]:
-    """Documents that are new, changed, or were embedded by another model."""
+    """Documents that are new, changed, or were embedded by another model (`model=None`: the
+    model doesn't matter, only the text)."""
+    if model is None:
+        return [doc for doc in docs if doc.id not in stored or stored[doc.id][0] != doc.hash]
     return [doc for doc in docs if stored.get(doc.id) != (doc.hash, model)]
 
 
@@ -178,13 +181,19 @@ class IndexStatus(BaseModel):
 
 
 def index_status(
-    conn: psycopg.Connection, docs: Sequence[SchemaDoc], *, model: str, table: str = INDEX_TABLE
+    conn: psycopg.Connection,
+    docs: Sequence[SchemaDoc],
+    *,
+    model: str | None,
+    table: str = INDEX_TABLE,
 ) -> IndexStatus:
     """Check the index before the app relies on it (once, at the first question).
 
     Unusable: missing, empty, or embedded with a different model (vectors from two models
     can't be compared, e.g. an index built with --fake-embeddings searched with Gemini).
     Usable with a warning: some documents changed since it was built (stale, not wrong).
+    `model=None`: keyword search only (11.2), which reads the documents' words and never their
+    vectors, so an index built with any model will do.
     """
     rebuild = "run: uv run python scripts/build_index.py"
     try:
@@ -198,7 +207,7 @@ def index_status(
     if not stored:
         return IndexStatus(usable=False, message=f"the schema index is empty; {rebuild}")
     models = sorted({m for _, m in stored.values()})
-    if models != [model]:
+    if model is not None and models != [model]:
         return IndexStatus(
             usable=False,
             message=f"the index was embedded with {', '.join(models)}, not {model}; {rebuild}",
