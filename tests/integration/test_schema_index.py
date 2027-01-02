@@ -102,6 +102,18 @@ def test_keyword_search_finds_exact_words(settings: Settings, index: FakeEmbeddi
     assert hits == sorted(hits, key=lambda h: -h.score)
 
 
+def test_keyword_search_finds_sales_for_sold(settings: Settings, index: FakeEmbeddings) -> None:
+    # The composer's placeholder (web/src/canvas/Composer.tsx). The live demo searches by words
+    # only (11.2), and "sold" used to match no sales document: the top 5 held categories,
+    # products and Chinook tables, no order_details, and the model could only explain (11.4).
+    # The revenue term's synonyms now hold "sold".
+    question = "Which category sold the most in 1997?"
+    with connect_readonly(settings) as conn:
+        hits = keyword_search(conn, question, limit=50, table=TEST_TABLE)
+    top = list(dict.fromkeys(h.table for h in hits))[: settings.retrieval_top_k]
+    assert "order_details" in top
+
+
 def test_keyword_search_ignores_stopwords_and_syntax(
     settings: Settings, index: FakeEmbeddings
 ) -> None:

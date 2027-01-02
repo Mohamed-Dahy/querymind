@@ -84,7 +84,7 @@ metrics:
     kind: measure
     table: order_details
     description: Sales after discount.
-    synonyms: [sales, turnover, income, sales amount]
+    synonyms: [sales, turnover, income, sales amount, sold, best-selling]
     sql: sum(order_details.unit_price * order_details.quantity * (1 - order_details.discount))
 
   average_order_value:
