@@ -64,7 +64,9 @@ index needs its words, not real vectors. Run it again after a schema or semantic
 - **Limits restart with it.** The demo's question caps are counted in memory, so each deploy and each wake
   starts them again; the LLM provider's own free quota is the real ceiling.
 - **The visitor's IP.** nginx logs each request as `client=… peer=…` plus the headers that can carry an
-  address (`xff=`, `cf=`, `xri=`). Per-IP limits (sign-up, login) use `client`. Until `REAL_IP_HEADER`
-  and `REAL_IP_FROM` are set, that is the host's proxy for every visitor: one shared limit.
+  address (`xff=`, `cf=`, `xri=`). Per-IP limits (sign-up, login) use `client`. blitz.cloud's proxy
+  connects from 10.244.0.0/16 and overwrites `X-Real-IP`, so `REAL_IP_HEADER=X-Real-IP` and
+  `REAL_IP_FROM=10.244.0.0/16`: `client` is the visitor, `peer` the proxy. If the host changes its
+  network, `peer=` shows a new range and `client=` falls back to the proxy (one shared limit, never spoofable).
 - **Checking a deploy:** `EXPECT_HSTS=1 SMOKE_SIGNUP=0 bash scripts/prod_smoke.sh https://querymind.prod.page`
   (Git Bash). Two cache checks fail behind Cloudflare, which keeps `.js` files for 4 hours.
