@@ -22,7 +22,8 @@ from querymind.llm.embeddings import FakeEmbeddings
 from querymind.llm.fake import FakeLLMProvider
 from querymind.safety.sql_validator import ValidatedQuery
 from querymind.semantic import retrieval as retrieval_module
-from querymind.semantic.index import IndexHit, IndexStatus, SchemaIndexError
+from querymind.semantic.documents import SchemaDoc
+from querymind.semantic.index import IndexHit, IndexStatus, SchemaIndexError, stale_documents
 from querymind.semantic.retrieval import SchemaCatalog, SchemaRetriever
 from tests.unit.retrieval_fixtures import EXAMPLES, FOOD, MUSIC, SCHEMA
 
@@ -104,6 +105,37 @@ def test_on_without_embeddings_fails_at_startup() -> None:
         Pipeline(
             llm=FakeLLMProvider(), settings=settings(schema_retrieval="on"), connect=MagicMock()
         )
+
+
+def test_keyword_mode_retrieves_with_no_embeddings_at_all(
+    stubs: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 11.2, the live demo: no GOOGLE_API_KEY, so no embedding provider; the index is searched by
+    # its words, and its vectors' model doesn't matter (model=None).
+    hits = [IndexHit(id="table:shippers", kind="table", table="shippers", score=0.9)]
+    monkeypatch.setattr(retrieval_module, "keyword_search", lambda conn, question, **_: hits)
+    monkeypatch.setattr(retrieval_module, "search", MagicMock(side_effect=AssertionError))
+    llm = FakeLLMProvider([SHIPPERS])
+
+    ask(Pipeline(llm=llm, settings=settings(retrieval_mode="keyword"), connect=MagicMock()))
+
+    prompt = llm.calls[0].prompt
+    assert "Table shippers\n" in prompt and "Table customer\n" not in prompt
+    assert stubs.call_args.kwargs["model"] is None
+
+
+def test_for_keyword_search_only_the_text_makes_a_document_stale() -> None:
+    doc = SchemaDoc(id="table:shippers", kind="table", name="shippers", table="shippers", text="A")
+    other = SchemaDoc(id="table:orders", kind="table", name="orders", table="orders", text="B")
+    stored = {doc.id: (doc.hash, "gemini-embedding-001"), other.id: ("old hash", "fake")}
+
+    assert stale_documents([doc, other], stored, model=None) == [other]  # its text changed
+    assert stale_documents([doc], stored, model="fake") == [doc]  # vectors: the model matters
+
+
+def test_on_with_keyword_mode_needs_no_embeddings() -> None:
+    keyword_on = settings(schema_retrieval="on", retrieval_mode="keyword")
+    Pipeline(llm=FakeLLMProvider(), settings=keyword_on, connect=MagicMock())  # no ConfigError
 
 
 def test_an_unusable_index_is_a_warning_in_auto_and_an_error_in_on(

@@ -117,6 +117,7 @@ def create_app(
     feedback: FeedbackStore | None = None,
     answer_cache: AnswerCache | None = None,
     allow_private_databases: bool = False,
+    boards_on_demo_key: bool = True,
     show_docs: bool = True,
 ) -> FastAPI:
     """Build the app. Pass `pipeline` (and the others) in tests; leave `pipeline` out to build the
@@ -151,6 +152,7 @@ def create_app(
             app.state.email_checks = email_checks  # 8.3
             app.state.mailer = mailer
             app.state.allow_private_databases = allow_private_databases
+            app.state.boards_on_demo_key = boards_on_demo_key  # 11.2
             app.state.tracer = tracer or NoTracer()  # 9.1: tests trace only with a fake
             app.state.feedback = feedback  # 9.5
             app.state.answer_cache = answer_cache  # 9.2: what a 👎 clears
@@ -193,6 +195,7 @@ def create_app(
             app.state.row_scopes = RowScopeStore(settings, connect=app_db)
             app.state.members = MemberStore(settings, connect=app_db)
             app.state.allow_private_databases = settings.allow_private_databases
+            app.state.boards_on_demo_key = settings.boards_on_demo_key  # 11.2
             if settings.allow_private_databases:
                 logger.warning("ALLOW_PRIVATE_DATABASES is on: development only (no SSRF guard)")
             app.state.store = create_store(settings, connect=app_db)

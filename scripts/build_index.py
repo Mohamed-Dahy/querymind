@@ -1,7 +1,8 @@
 """Build or refresh the schema index that schema retrieval searches (3.3).
 
     uv run python scripts/build_index.py                     # Gemini embeddings (GOOGLE_API_KEY)
-    uv run python scripts/build_index.py --fake-embeddings   # no key: CI and offline tests only
+    uv run python scripts/build_index.py --fake-embeddings   # no key: CI, offline tests, and an app
+                                                             # with RETRIEVAL_MODE=keyword (11.2)
 
 One document per table and per metric (semantic/documents.py), from the schema the read-only
 role sees, the semantic layers (SEMANTIC_LAYER_PATHS) and their data dictionaries. Only new or
@@ -36,7 +37,7 @@ def main() -> int:
     parser.add_argument(
         "--fake-embeddings",
         action="store_true",
-        help="word-hash vectors instead of Gemini (tests/CI; the app won't use this index)",
+        help="word-hash vectors instead of Gemini (tests/CI, or an app searching by keyword only)",
     )
     args = parser.parse_args()
     sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]

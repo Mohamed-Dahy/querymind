@@ -26,6 +26,11 @@ MAX_QUESTIONS = 6
 MAX_TABLES = 40
 
 
+class BoardNeedsOwnKeyError(Exception):
+    """A board asked for on the demo key where BOARDS_ON_DEMO_KEY is off (11.2): its plan and
+    questions would use up the small shared quota in one go. Safe to show."""
+
+
 class BoardPlan(BaseModel):
     """What the LLM returns: a title and the questions to ask, each likely to make one chart."""
 

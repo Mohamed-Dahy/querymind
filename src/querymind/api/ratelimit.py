@@ -25,7 +25,7 @@ import math
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, Self
 from uuid import UUID
@@ -135,6 +135,8 @@ class RateLimits:
         member_adds_per_hour: int = 30,
         questions_at_once_per_user: int = 3,
         questions_at_once_total: int = 24,
+        demo_questions_per_minute: int | None = None,
+        demo_questions_per_day: int | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         # Check-then-count over several windows as one step: two requests can't both take the
@@ -147,6 +149,24 @@ class RateLimits:
         self._questions_minute = window(questions_per_minute, MINUTE)
         self._questions_day = window(questions_per_day, DAY)
         self._questions_total = window(questions_total_per_day, DAY)
+        # On the demo key only (11.2): a small free quota needs tighter per-user limits than a
+        # workspace's own key, where a board is 7 questions in a minute. They replace the user's
+        # minute and day limits for demo-key questions; None = the general ones apply.
+        self._demo_minute: SlidingWindow | None = None
+        self._demo_day: SlidingWindow | None = None
+        self._demo_messages: dict[LimitName, str] = {}
+        if demo_questions_per_minute:
+            self._demo_minute = window(demo_questions_per_minute, MINUTE)
+            self._demo_messages["questions_minute"] = (
+                f"On QueryMind's demo key you can ask {demo_questions_per_minute} questions a "
+                "minute. Please wait a moment, or save your own LLM key in Settings → Key."
+            )
+        if demo_questions_per_day:
+            self._demo_day = window(demo_questions_per_day, DAY)
+            self._demo_messages["questions_day"] = (
+                f"On QueryMind's demo key you can ask {demo_questions_per_day} questions a day, "
+                "and you've reached that. Save your own LLM key in Settings → Key to ask more."
+            )
         self._reruns = window(reruns_per_minute, MINUTE)
         self._logins_ip = window(logins_per_ip_per_minute, MINUTE)
         self._logins_email = window(logins_per_email_per_minute, MINUTE)
@@ -218,37 +238,46 @@ class RateLimits:
             member_adds_per_hour=settings.rate_member_adds_per_hour,
             questions_at_once_per_user=settings.rate_questions_at_once_per_user,
             questions_at_once_total=settings.rate_questions_at_once_total,
+            demo_questions_per_minute=settings.rate_demo_questions_per_minute,
+            demo_questions_per_day=settings.rate_demo_questions_per_day,
             clock=clock,
         )
 
-    def _check(self, checks: list[tuple[SlidingWindow, str, LimitName]]) -> None:
+    def _check(
+        self,
+        checks: list[tuple[SlidingWindow, str, LimitName]],
+        messages: Mapping[LimitName, str] | None = None,
+    ) -> None:
         """All the limits a request falls under: room in every one, or none is counted.
 
         Refused: the limit with the longest wait is the one named (the minute and the day both
-        full means waiting for the day).
+        full means waiting for the day). `messages`: other wording for some limits (the demo's).
         """
         with self._lock:
             wait, name = max((window.wait(key), name) for window, key, name in checks)
             if wait > 0:
-                raise RateLimitedError(
-                    self._messages[name], retry_after_seconds=math.ceil(wait), limit=name
-                )
+                message = (messages or {}).get(name, self._messages[name])
+                raise RateLimitedError(message, retry_after_seconds=math.ceil(wait), limit=name)
             for window, key, _ in checks:
                 window.add(key)
 
     def check_question(self, user_id: UUID, *, demo_key: bool) -> None:
         """A question: the user's own limits always; the total for everyone only on the demo key.
+        On the demo key, the demo's own per-user limits replace the minute and day ones where set
+        (11.2), so a workspace's own key keeps the general limits.
 
         `demo_key` has no default: each caller must say whose LLM key answers (audit QM-07).
         """
         user = str(user_id)
+        minute = self._demo_minute if demo_key and self._demo_minute else self._questions_minute
+        day = self._demo_day if demo_key and self._demo_day else self._questions_day
         checks: list[tuple[SlidingWindow, str, LimitName]] = [
-            (self._questions_minute, user, "questions_minute"),
-            (self._questions_day, user, "questions_day"),
+            (minute, user, "questions_minute"),
+            (day, user, "questions_day"),
         ]
         if demo_key:
             checks.append((self._questions_total, "everyone", "questions_everyone"))
-        self._check(checks)
+        self._check(checks, self._demo_messages if demo_key else None)
 
     def start_question(self, user_id: UUID) -> None:
         """One more question running now, if the user and the server have room (audit QM-13).

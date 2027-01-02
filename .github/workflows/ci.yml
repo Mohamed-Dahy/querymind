@@ -267,14 +267,16 @@ jobs:
 
       # The client-IP rule (render-start.sh): the configured header is believed (CI's requests come
       # from Docker's private network, the overlay's REAL_IP_FROM), a forged X-Forwarded-For isn't.
-      # nginx's access log shows the address it settled on.
+      # nginx's access log shows the address it settled on as `client=` (deploy/nginx.conf); the
+      # raw headers are logged too, in their own fields, so only `client=` counts.
       - name: The Render image believes only the configured client-IP header
         run: |
           curl -s -o /dev/null -H 'X-Test-Client-IP: 203.0.113.7' http://127.0.0.1:8081/api/health
           curl -s -o /dev/null -H 'X-Forwarded-For: 198.51.100.9' http://127.0.0.1:8081/api/health
           logs=$(docker compose -f docker-compose.prod.yml -f deploy/compose.render-test.yml logs --no-color render)
-          grep -q '203\.0\.113\.7' <<<"$logs" || { echo "the configured header was not used"; exit 1; }
-          if grep -q '198\.51\.100\.9' <<<"$logs"; then echo "a forged X-Forwarded-For was believed"; exit 1; fi
+          grep -q 'client=203\.0\.113\.7 ' <<<"$logs" || { echo "the configured header was not used"; exit 1; }
+          grep -q 'xff="198\.51\.100\.9"' <<<"$logs" || { echo "the access log lost its header fields"; exit 1; }
+          if grep -q 'client=198\.51\.100\.9 ' <<<"$logs"; then echo "a forged X-Forwarded-For was believed"; exit 1; fi
           echo "client IP: configured header used, forged X-Forwarded-For ignored"
 
       # verify-full to Neon needs the CA bundle SSL_CERT_FILE names; the API never holds the owner.

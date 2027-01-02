@@ -137,6 +137,10 @@
     "status": 409,
     "message": "Questions on your own database run on your own LLM key: an admin can save one in Settings."
   },
+  "board_needs_own_key": {
+    "status": 409,
+    "message": "A board asks up to 7 questions at once, more than the shared demo key allows. Save your own LLM key in Settings → Key to build boards; single questions on the demo data still work without one."
+  },
   "onboarding_running": {
     "status": 409,
     "message": "This database is being onboarded right now. Try again when it has finished."

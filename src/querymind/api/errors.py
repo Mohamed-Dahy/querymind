@@ -31,6 +31,7 @@ from querymind.db.errors import (
     UnsafeConnectionError,
     WritableLoginError,
 )
+from querymind.insights.board import BoardNeedsOwnKeyError
 from querymind.llm import (
     LLMAuthError,
     LLMError,
@@ -115,6 +116,7 @@ ERROR_MAP: dict[type[Exception], tuple[int, str]] = {
     ConnectionUnreadableError: (409, "connection_unreadable"),
     ConversationOtherDatabaseError: (409, "conversation_other_database"),
     OwnKeyRequiredError: (409, "llm_key_required"),
+    BoardNeedsOwnKeyError: (409, "board_needs_own_key"),  # 11.2: BOARDS_ON_DEMO_KEY off
     # Onboarding (5.10).
     OnboardingRunningError: (409, "onboarding_running"),
     DictionaryNotFoundError: (404, "dictionary_not_found"),

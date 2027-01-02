@@ -8,6 +8,8 @@ then asks each question like any other (POST /ask/stream), so every chart on the
 through the validator, the limits, row scope and masking, and has its own audit line. Planning
 counts as a question for the rate limits (5.6) and is audited too: an "ask" line with the outcome
 "board_plan" and the plan in its detail (no new audit action, so no database change).
+With BOARDS_ON_DEMO_KEY off (the live demo, 11.2), only a workspace with its own LLM key may plan
+one.
 """
 
 import time
@@ -27,6 +29,7 @@ from querymind.api.deps import (
     get_pipelines,
     get_workspace_llms,
     limit_questions,
+    require_board_key,
 )
 from querymind.api.routes import _own_database, _workspace_llm
 from querymind.api.schemas import ErrorResponse
@@ -83,12 +86,17 @@ class BoardPlanResponse(BaseModel):
     responses={
         401: {"model": ErrorResponse, "description": "Not logged in"},
         403: {"model": ErrorResponse, "description": "No table of this database is yours to use"},
-        409: {"model": ErrorResponse, "description": "Your own database needs your own LLM key"},
+        409: {
+            "model": ErrorResponse,
+            "description": "Your own database, or a board where the demo key can't run one (11.2), "
+            "needs your own LLM key",
+        },
         422: {"model": ErrorResponse, "description": "An empty or too long request"},
         429: {"model": ErrorResponse, "description": "Too many questions: wait Retry-After"},
         502: {"model": ErrorResponse, "description": "The LLM failed"},
     },
-    dependencies=[Depends(limit_questions)],
+    # In this order: a board refused for want of a key uses up none of the limits.
+    dependencies=[Depends(require_board_key), Depends(limit_questions)],
 )
 def plan_board(
     body: BoardRequest,

@@ -164,6 +164,55 @@ def test_a_user_on_their_own_key_keeps_their_own_limits() -> None:
     assert info.value.limit == "questions_day"
 
 
+# --- Tighter limits on the demo key only (11.2); own keys still build boards ---
+
+
+def test_the_demo_key_has_its_own_tighter_minute_and_day() -> None:
+    clock = Clock()
+    rules = RateLimits(
+        questions_per_minute=8,
+        questions_per_day=50,
+        questions_total_per_day=25,
+        reruns_per_minute=2,
+        logins_per_ip_per_minute=4,
+        logins_per_email_per_minute=2,
+        signups_per_ip_per_hour=1,
+        demo_questions_per_minute=2,
+        demo_questions_per_day=3,
+        clock=clock,
+    )
+    demo, own = uuid4(), uuid4()
+
+    for _ in range(2):
+        rules.check_question(demo, demo_key=True)
+    with pytest.raises(RateLimitedError) as info:
+        rules.check_question(demo, demo_key=True)
+    assert info.value.limit == "questions_minute"  # the same code: the web knows it
+    assert "demo key you can ask 2 questions a minute" in str(info.value)
+    assert "Settings → Key" in str(info.value)
+
+    clock.now += 61
+    rules.check_question(demo, demo_key=True)  # 3 today: the demo's day is full
+    clock.now += 61
+    with pytest.raises(RateLimitedError) as info:
+        rules.check_question(demo, demo_key=True)
+    assert info.value.limit == "questions_day" and "3 questions a day" in str(info.value)
+
+    # A workspace's own key: a board (its plan + 6 questions) fits in one minute.
+    for _ in range(7):
+        rules.check_question(own, demo_key=False)
+
+
+def test_without_demo_limits_the_demo_key_uses_the_general_ones() -> None:
+    rules = limits(Clock())  # 3 a minute
+    user = uuid4()
+    for _ in range(3):
+        rules.check_question(user, demo_key=True)
+    with pytest.raises(RateLimitedError) as info:
+        rules.check_question(user, demo_key=True)
+    assert "You can ask 3 questions a minute" in str(info.value)
+
+
 def test_logins_per_email_and_per_address() -> None:
     clock = Clock()
     rules = limits(clock)

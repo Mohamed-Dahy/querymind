@@ -5091,7 +5091,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Your own database needs your own LLM key */
+            /** @description Your own database, or a board where the demo key can't run one (11.2), needs your own LLM key */
             409: {
                 headers: {
                     [name: string]: unknown;

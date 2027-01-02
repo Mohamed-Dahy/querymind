@@ -12,7 +12,7 @@
 #   build  uv installs uv.lock's packages into /app/.venv, as Dockerfile
 #   final  Python 3.12 + Debian's nginx, both run by deploy/render-start.sh as a non-root user
 # No data/ or scripts/: the setup runs from the laptop against Neon (6.3). No .env: settings come
-# from Render's environment variables (render.yaml).
+# from the host's environment variables (deploy/blitz.env.example lists them).
 
 # Pinned by tag and digest, as the other two Dockerfiles (Dependabot moves the digests).
 FROM ghcr.io/astral-sh/uv:0.11.12@sha256:3a59a3cdd5f7c217faa36e32dbc7fddbb0412889c2a0a5229f6d790e5a019dd7 AS uv
@@ -80,8 +80,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PORT=8080
 USER querymind
 EXPOSE 8080
-# Both at once: nginx answers /api/health only if the API behind it does. (Render uses its own
-# health check, render.yaml's healthCheckPath; this one is for Docker and CI.)
+# Both at once: nginx answers /api/health only if the API behind it does. (The host may run its own
+# check; this one is for Docker and CI.)
 HEALTHCHECK --interval=10s --timeout=3s --start-period=60s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=2)"]
 CMD ["bash", "/usr/local/bin/render-start.sh"]

@@ -154,6 +154,8 @@ def test_index_status(settings: Settings, index: FakeEmbeddings, docs: list[Sche
     with connect_readonly(settings) as conn:
         wrong = index_status(conn, docs, model="gemini-embedding-001", table=TEST_TABLE)
     assert not wrong.usable and "embedded with fake" in wrong.message
+    with connect_readonly(settings) as conn:  # 11.2: keyword search only, any model will do
+        assert index_status(conn, docs, model=None, table=TEST_TABLE).usable
     with connect_readonly(settings) as conn:
         stale = index_status(conn, docs[1:], model="fake", table=TEST_TABLE)
     assert stale.usable and "1 schema documents changed" in stale.message

@@ -21,8 +21,8 @@ die() { log "$*"; exit 1; }
 # Behind Render's proxy every connection comes from the proxy. nginx may take the visitor's address
 # from a header, but only when the connection comes from an address in REAL_IP_FROM: anyone could
 # send that header to an open server. Not set = no header is believed, so per-IP limits (sign-up,
-# login) count all visitors together: stricter, never spoofable. 6.8 checks which header Render
-# sends and from where. Values are checked before they go into nginx's config.
+# login) count all visitors together: stricter, never spoofable. nginx's access log shows which
+# header the host sends and from where (peer=, deploy/nginx.conf; 11.1). Values are checked before they go into nginx's config.
 real_ip_conf="$run_dir/real-ip.conf"
 : >"$real_ip_conf"
 if [ -n "${REAL_IP_HEADER:-}" ]; then

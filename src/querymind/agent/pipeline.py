@@ -20,7 +20,8 @@ Limit: anyone with an id can continue its conversation (Phase 5 ties conversatio
 
 Schema retrieval (3.3): on a big schema the LLM sees only the tables a question needs. It's
 decided once, at the first question: SCHEMA_RETRIEVAL, the number of tables, an embedding
-provider, and a usable index (scripts/build_index.py). In `auto`, anything missing means the
+provider (not needed with RETRIEVAL_MODE=keyword, 11.2), and a usable index
+(scripts/build_index.py). In `auto`, anything missing means the
 whole schema plus a warning; in `on`, it's an error. A saved database (5.10b) has its own
 index in the app database: synced at the first question (no LLM call), searched by keyword.
 
@@ -169,14 +170,21 @@ class Pipeline:
         scope is this database (`cache_connection`, None = the demo). None = no cache.
 
         Raises:
-            ConfigError: SCHEMA_RETRIEVAL=on without an embedding provider (GOOGLE_API_KEY), or a
-                saved index with a RETRIEVAL_MODE other than keyword.
+            ConfigError: SCHEMA_RETRIEVAL=on without an embedding provider (GOOGLE_API_KEY) in a
+                mode that embeds, or a saved index with a RETRIEVAL_MODE other than keyword.
         """
         if saved_index is not None:
             if settings.retrieval_mode != "keyword":
                 raise ConfigError("A saved database's schema index is searched by keyword only.")
-        elif settings.schema_retrieval == "on" and embeddings is None:
-            raise ConfigError("SCHEMA_RETRIEVAL=on needs embeddings: set GOOGLE_API_KEY")
+        elif (
+            settings.schema_retrieval == "on"
+            and embeddings is None
+            and settings.retrieval_mode != "keyword"
+        ):
+            raise ConfigError(
+                "SCHEMA_RETRIEVAL=on needs embeddings: set GOOGLE_API_KEY, or "
+                "RETRIEVAL_MODE=keyword"
+            )
         self._llm = llm
         self._settings = settings
         self._connect = connect
@@ -809,15 +817,21 @@ class Pipeline:
             return None
         if self._saved_index is not None:
             return self._saved_database_retriever(catalog, self._saved_index)
-        if self._embeddings is None:  # only in auto: `on` was refused in __init__
+        # Keyword search needs no embeddings (11.2: the live demo, with no call to Google); the
+        # other modes embed the question, so without a provider the whole schema is sent.
+        keyword_only = settings.retrieval_mode == "keyword"
+        if self._embeddings is None and not keyword_only:  # only in auto: `on` refused in __init__
             logger.warning(
-                "schema retrieval skipped: no embeddings (set GOOGLE_API_KEY)",
+                "schema retrieval skipped: no embeddings (set GOOGLE_API_KEY, or "
+                "RETRIEVAL_MODE=keyword)",
                 extra={"tables": tables},
             )
             return None
         docs = index_documents(catalog.schema, catalog.layers, settings.semantic_layer_paths)
+        # Keyword search never reads the vectors, so the index's embedding model doesn't matter.
+        model = None if keyword_only or self._embeddings is None else self._embeddings.name
         with self._connect(settings) as conn:
-            status = index_status(conn, docs, model=self._embeddings.name, table=self._index_table)
+            status = index_status(conn, docs, model=model, table=self._index_table)
         if not status.usable:
             if mode == "on":
                 raise SchemaIndexError(f"Schema retrieval can't run: {status.message}")
