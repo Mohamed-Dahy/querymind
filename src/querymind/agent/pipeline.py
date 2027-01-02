@@ -985,6 +985,10 @@ def _reply_without_result(
         return Refusal(question=question, message=draft.refusal)
     if draft is not None and draft.clarification is not None:
         return ClarificationRequest(question=question, clarification=draft.clarification)
+    if draft is not None and draft.no_sql:
+        # 11.4: no SQL even after seeing the whole schema: the data isn't there, and the LLM's
+        # explanation says what is missing. Written from the schema only: no row reached it.
+        return Refusal(question=question, message=draft.explanation)
     raise _error_from(state["attempts"][-1])  # the graph gave up: every SQL attempt failed
 
 
@@ -994,7 +998,8 @@ def _queries_run(state: AgentState) -> int:
     The exception: after a suspicious result whose repairs all failed, the answer *is* that
     suspicious attempt's result (still flagged for repair), so it isn't counted twice.
     """
-    attempts = len(state.get("attempts", []))
+    # 11.4: a no-SQL reply is an attempt but ran nothing
+    attempts = sum(a.error_kind != "no_sql" for a in state.get("attempts", []))
     has_result = state.get("result") is not None
     answered_with_new_query = has_result and not state.get("needs_repair", False)
     return attempts + (1 if answered_with_new_query else 0)
@@ -1022,5 +1027,6 @@ def _error_from(attempt: SqlAttempt) -> Exception:
         return QueryExecutionError(attempt.message, detail=attempt.detail)
     if attempt.error_kind == "timeout":
         return QueryTimeoutError(attempt.message)
-    # A suspicious attempt always leaves a result to answer with, so it never ends a run.
+    # A suspicious attempt always leaves a result to answer with, and a run that ends on a
+    # no-SQL reply is answered as a refusal (11.4): neither gets here.
     raise AssertionError(f"no error for a {attempt.error_kind!r} attempt")

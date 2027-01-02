@@ -157,7 +157,9 @@ export function AgentRail({
             <li key={attempt}>
               {failed?.kind === 'suspicious'
                 ? `Try ${attempt} looked wrong: `
-                : `Try ${attempt} failed: `}
+                : failed?.kind === 'no_sql'
+                  ? `Try ${attempt} wrote no SQL: `
+                  : `Try ${attempt} failed: `}
               {failed?.message}
             </li>
           ))}

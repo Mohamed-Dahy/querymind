@@ -25,6 +25,7 @@ const WHAT_WENT_WRONG: Record<FailedKind, string> = {
   suspicious: 'It ran, but the result looked wrong.',
   too_heavy: 'The database said it was too heavy to run.',
   too_large: 'It ran, but the result was too large to send.',
+  no_sql: 'No SQL: the tables it was shown seemed not to hold the answer.',
 }
 
 /** Which tables the LLM saw, in a sentence. */
@@ -149,7 +150,8 @@ export function ShowYourWork({ reply, open, onOpenChange, opener }: ShowYourWork
                   key={`${index}-${one.sql}`}
                   attempt={index + 1}
                   work={one}
-                  previous={tries[index - 1]?.sql}
+                  // A try with no SQL (11.4) has nothing to diff against: the last one with SQL.
+                  previous={tries.slice(0, index).findLast((earlier) => earlier.sql !== '')?.sql}
                 />
               ))}
             </ol>
@@ -221,7 +223,7 @@ function TryItem({
         Try {attempt}
         {work.used && <span className="font-normal text-fg-muted"> · used for the answer</span>}
       </p>
-      {previous === undefined ? (
+      {work.sql === '' ? null : previous === undefined ? (
         <pre className={CODE}>
           <code>{work.sql}</code>
         </pre>

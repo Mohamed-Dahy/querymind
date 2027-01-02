@@ -1354,11 +1354,7 @@ export interface components {
         AttemptFailedEvent: {
             /** Attempt */
             attempt: number;
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "unsafe" | "db_error" | "timeout" | "suspicious" | "too_heavy" | "too_large";
+            kind: components["schemas"]["AttemptKind"];
             /** Message */
             message: string;
             /**
@@ -1367,6 +1363,8 @@ export interface components {
              */
             type: "attempt_failed";
         };
+        /** @enum {string} */
+        AttemptKind: "unsafe" | "db_error" | "timeout" | "suspicious" | "too_heavy" | "too_large" | "no_sql";
         /**
          * AuditLine
          * @description One line of the audit log, as the API shows it.
@@ -2174,11 +2172,7 @@ export interface components {
          * @description A SQL try that failed or looked wrong before the answer. No hint written for the LLM.
          */
         FailedAttempt: {
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "unsafe" | "db_error" | "timeout" | "suspicious" | "too_heavy" | "too_large";
+            kind: components["schemas"]["AttemptKind"];
             /** Message */
             message: string;
             /** Sql */

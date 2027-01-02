@@ -14,7 +14,7 @@ from psycopg import errors
 from querymind.agent.graph import failed_attempt
 from querymind.agent.pipeline import _error_from
 from querymind.agent.prompts.sql_repair import ERROR_HINTS
-from querymind.agent.schemas import SqlAttempt
+from querymind.agent.schemas import AttemptKind
 from querymind.api.errors import error_response
 from querymind.db.errors import QueryExecutionError, ResultTooLargeError
 from querymind.db.executor import execute_query, size_checked
@@ -129,7 +129,7 @@ def test_it_is_recorded_as_a_too_large_attempt_and_raised_back_the_same() -> Non
 
 
 def test_every_kind_of_failed_attempt_has_a_repair_hint() -> None:
-    kinds = get_args(SqlAttempt.model_fields["error_kind"].annotation)
+    kinds = get_args(AttemptKind.__value__)
     assert set(ERROR_HINTS) == set(kinds)
 
 

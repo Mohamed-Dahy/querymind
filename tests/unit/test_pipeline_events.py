@@ -426,3 +426,47 @@ def test_an_llm_error_before_any_sql_carries_none(executor: StubExecutor) -> Non
         pipeline.ask("Top customers")
 
     assert failed_sql.of(failed.value) is None
+
+
+# --- No SQL, only why (11.4) ----------------------------------------------------------------
+
+NO_SQL = SqlDraft(sql="", explanation="No table records sales of products.", tables_used=[])
+
+
+def test_no_sql_is_a_failed_try_then_the_repair_answers(
+    executor: StubExecutor, caplog: pytest.LogCaptureFixture
+) -> None:
+    pipeline, _ = pipeline_with(NO_SQL, TOP)
+
+    with caplog.at_level(logging.INFO, logger="querymind.audit"):
+        events = run(pipeline)
+
+    assert [short(e) for e in events][3:10] == [
+        "generate_sql started",
+        "failed 1 no_sql",  # no SQL event: there is none to show
+        "generate_sql finished",
+        "repair_sql started",
+        "sql 2",
+        "repair_sql finished",
+        "run_sql started",
+    ]
+    finished = events[-1]
+    assert isinstance(finished, Finished) and isinstance(finished.reply, AskResult)
+    [line] = audit_lines(caplog)
+    assert getattr(line, "sql_attempts", None) == 1  # one query ran; the no-SQL try ran none
+
+
+def test_no_sql_twice_is_answered_with_the_explanation(
+    executor: StubExecutor, caplog: pytest.LogCaptureFixture
+) -> None:
+    pipeline, _ = pipeline_with(NO_SQL, NO_SQL)
+
+    with caplog.at_level(logging.INFO, logger="querymind.audit"):
+        reply = pipeline.ask("Top customers")
+
+    assert isinstance(reply, Refusal)
+    assert reply.message == NO_SQL.explanation
+    assert executor.queries == []
+    [line] = audit_lines(caplog)
+    assert getattr(line, "outcome", None) == "refusal"
+    assert getattr(line, "sql_attempts", None) == 0

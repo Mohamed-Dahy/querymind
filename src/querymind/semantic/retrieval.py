@@ -70,6 +70,9 @@ RRF_K = 60  # the usual Reciprocal Rank Fusion constant: dampens the gap between
 SEARCH_DEPTH = 15  # documents each search returns (a table + its metrics can take several)
 RERANK_CANDIDATES = 10  # tables the reranker may reorder
 RERANK_TEXT_CHARS = 400  # of each candidate's document, so the rerank call stays ~1.5k tokens
+# 11.4: the most schema a retry after a no-SQL reply may see whole (the demo's 25 tables: ~4,500).
+# A bigger schema (a saved database of hundreds of tables) gets the repair's neighbours instead.
+WIDE_SCHEMA_MAX_TOKENS = 8_000
 
 
 class RerankResult(BaseModel):
@@ -112,12 +115,16 @@ class SchemaSelection(BaseModel):
 
 
 class Selection(BaseModel):
-    """The texts for one question: for the first SQL draft, and for repairs; and the examples."""
+    """The texts for one question: for the first SQL draft, for repairs, and for the retry after
+    a no-SQL reply; and the examples."""
 
     model_config = ConfigDict(frozen=True)
 
     schema_text: str
-    repair_schema_text: str
+    repair_schema_text: str  # the chosen tables + their neighbours
+    # 11.4: every table this user may see (this catalog's own text: restricted, masked and
+    # scoped like the rest), or `repair_schema_text` above WIDE_SCHEMA_MAX_TOKENS
+    wide_schema_text: str
     examples: tuple[FewShotExample, ...] = ()
     info: SchemaSelection
 
@@ -268,7 +275,18 @@ class SchemaCatalog:
             reason=reason,
             schema_tokens=estimate_tokens(self.full_text),
         )
-        return Selection(schema_text=self.full_text, repair_schema_text=self.full_text, info=info)
+        return Selection(
+            schema_text=self.full_text,
+            repair_schema_text=self.full_text,
+            wide_schema_text=self.full_text,
+            info=info,
+        )
+
+    def wide_text(self, fallback: str) -> str:
+        """11.4: the whole visible schema for a retry after a no-SQL reply, if it isn't too big;
+        else `fallback` (the repair's text)."""
+        fits = estimate_tokens(self.full_text) <= WIDE_SCHEMA_MAX_TOKENS
+        return self.full_text if fits else fallback
 
 
 class SchemaRetriever:
@@ -363,9 +381,11 @@ class SchemaRetriever:
             schema_tokens=estimate_tokens(schema_text),
             examples=tuple(e.id for e in examples),
         )
+        repair_text = self.catalog.text(widened)
         return Selection(
             schema_text=schema_text,
-            repair_schema_text=self.catalog.text(widened),
+            repair_schema_text=repair_text,
+            wide_schema_text=self.catalog.wide_text(repair_text),
             examples=tuple(examples),
             info=info,
         )

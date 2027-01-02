@@ -46,7 +46,8 @@ const SINGLE_STEP: Record<Exclude<StepEvent['node'], 'run_sql'>, RailStepId> = {
 }
 
 // Which step a failed try blames: the validator refused it, the database did, or the check.
-const BLAMED: Record<AttemptFailed['kind'], RailStepId> = {
+// A try with no SQL (11.4) blames no step: the LLM did its job, it said why it wrote none.
+const BLAMED: Record<Exclude<AttemptFailed['kind'], 'no_sql'>, RailStepId> = {
   unsafe: 'validate',
   db_error: 'run',
   timeout: 'run',
@@ -116,9 +117,15 @@ export function railFrom(
         steps.run.state = 'running'
         break
       case 'attempt_failed': {
+        const failed = { kind: event.kind, message: event.message }
+        if (event.kind === 'no_sql') {
+          // No `sql` event came for it: its reason is the whole try.
+          tries.push({ attempt: event.attempt, sql: '', explanation: event.message, failed })
+          break
+        }
         steps[BLAMED[event.kind]].state = 'failed'
         const attempt = tries.find((one) => one.attempt === event.attempt)
-        if (attempt) attempt.failed = { kind: event.kind, message: event.message }
+        if (attempt) attempt.failed = failed
         break
       }
       case 'schema':
@@ -152,7 +159,10 @@ export function repairAnnouncement({ tries, repairs }: Rail): string {
   if (repairs === 0) return ''
   const failed = tries.findLast((one) => one.failed !== undefined)
   if (failed === undefined) return ''
-  return failed.failed?.kind === 'suspicious'
-    ? `The result of SQL try ${failed.attempt} looked wrong, repairing.`
+  if (failed.failed?.kind === 'suspicious') {
+    return `The result of SQL try ${failed.attempt} looked wrong, repairing.`
+  }
+  return failed.failed?.kind === 'no_sql'
+    ? `Try ${failed.attempt} wrote no SQL, repairing.`
     : `SQL try ${failed.attempt} failed, repairing.`
 }

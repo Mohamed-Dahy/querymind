@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from querymind.agent.prompts.sql_generation import SYSTEM_PROMPT, build_user_prompt
 from querymind.agent.prompts.sql_repair import ERROR_HINTS
-from querymind.agent.schemas import Clarification, SqlAttempt, SqlDraft
+from querymind.agent.schemas import AttemptKind, Clarification, SqlAttempt, SqlDraft
 from querymind.agent.sql_generator import generate_sql, repair_sql
 from querymind.llm import LLMOutputError, LLMProviderError
 from querymind.llm.fake import FakeLLMProvider
@@ -77,10 +77,18 @@ def test_sql_draft_strips_whitespace() -> None:
     assert draft.explanation == "One."
 
 
-def test_sql_draft_rejects_empty_sql() -> None:
+def test_sql_draft_rejects_a_reply_with_nothing_in_it() -> None:
     # A real provider turns this ValidationError into LLMOutputError.
     with pytest.raises(ValidationError, match="no clarification or refusal"):
-        SqlDraft(sql="   ", explanation="nothing", tables_used=[])
+        SqlDraft(sql="   ", explanation="  ", tables_used=[])
+
+
+def test_no_sql_with_a_reason_is_a_draft_the_graph_retries() -> None:
+    # 11.4: this used to be an LLMOutputError before any repair could show more tables.
+    draft = SqlDraft(sql="", explanation="No table records sales.", tables_used=[])
+    assert draft.no_sql and draft.wants_sql
+    assert not SqlDraft(sql="SELECT 1", explanation="", tables_used=[]).no_sql
+    assert not SqlDraft(sql="", explanation="", tables_used=[], refusal="No.").no_sql
 
 
 def test_no_sql_is_fine_when_asking_back_or_refusing() -> None:
@@ -143,4 +151,4 @@ def test_repair_needs_a_failed_attempt() -> None:
 
 def test_every_error_kind_has_a_hint() -> None:
     # A new error kind without a hint would crash the repair prompt with a KeyError.
-    assert set(ERROR_HINTS) == set(get_args(SqlAttempt.model_fields["error_kind"].annotation))
+    assert set(ERROR_HINTS) == set(get_args(AttemptKind.__value__))

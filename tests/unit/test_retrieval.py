@@ -206,6 +206,33 @@ def test_a_repair_sees_the_neighbours_too(monkeypatch: pytest.MonkeyPatch) -> No
     assert "Table customer\n" not in selection.repair_schema_text  # still not everything
 
 
+def test_a_retry_after_no_sql_sees_every_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 11.4: the table a no-SQL reply missed can be more than one join away.
+    r = retriever(monkeypatch, hit("table:orders"), retrieval_top_k=1)
+    selection = r.select("Orders per shipper")
+    assert selection.wide_schema_text == CATALOG.full_text
+    assert "Table customer\n" in selection.wide_schema_text
+
+
+def test_a_restricted_user_s_wide_text_has_only_their_tables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r = retriever(monkeypatch, hit("table:orders"), retrieval_top_k=1)
+    mine = r.narrowed(CATALOG.restricted({"orders", "shippers"}))
+    wide = mine.select("Orders per shipper").wide_schema_text
+    assert "Table orders" in wide and "Table shippers" in wide
+    assert "Table customers" not in wide and "Table customer\n" not in wide
+
+
+def test_a_schema_too_big_for_the_wide_retry_gets_the_neighbours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(retrieval_module, "WIDE_SCHEMA_MAX_TOKENS", 10)
+    r = retriever(monkeypatch, hit("table:orders"), retrieval_top_k=1)
+    selection = r.select("Orders per shipper")
+    assert selection.wide_schema_text == selection.repair_schema_text
+
+
 def test_the_selection_reports_its_size(monkeypatch: pytest.MonkeyPatch) -> None:
     r = retriever(monkeypatch, hit("table:shippers"), retrieval_top_k=1)
     info = r.select("List the shippers").info
